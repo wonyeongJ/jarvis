@@ -118,7 +118,7 @@ class ChatResponseWorker(QThread):
 
         if request_type == "pc":
             self.search_status.emit("🔎 PC 파일을 검색하는 중입니다...")
-            noise_pattern = r"(\s*내\s*pc에서|\s*제\s*pc에서|\s*내\s*컴퓨터에서|\s*제\s*컴퓨터에서|\s*내\s*pc|\s*제\s*pc|\s*내\s*컴퓨터|\s*제\s*컴퓨터|찾아줘|검색해줘|어디\s*있어|있나|있어|파일|문서)"
+            noise_pattern = r"(\s*내\s*pc\s*에서|\s*제\s*pc\s*에서|\s*내\s*컴퓨터\s*에서|\s*제\s*컴퓨터\s*에서|\s*내\s*pc|\s*제\s*pc|\s*내\s*컴퓨터|\s*제\s*컴퓨터|찾아줘|검색해줘|어디\s*있어|있나|있어|파일|문서)"
             keyword = re.sub(noise_pattern, "", last_user_message, flags=re.IGNORECASE).strip()
             keyword = re.sub(r"\s+", " ", keyword).strip()
             if not keyword:

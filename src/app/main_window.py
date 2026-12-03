@@ -144,7 +144,7 @@ class JarvisMainWindow(QMainWindow):
     """Main application window."""
 
     everything_status_signal = pyqtSignal(str)
-    MAX_EVERYTHING_POLL_ATTEMPTS = 15
+    MAX_EVERYTHING_POLL_ATTEMPTS = 60
 
     def __init__(self):
         """Initialize window state and timers."""

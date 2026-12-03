@@ -185,16 +185,19 @@ def _get_jarvis_everything_paths():
 
 
 def _get_default_index_folders():
-    """관리자 권한 없이 빠르게 인덱싱할 기본 사용자 폴더 목록을 반환합니다."""
+    """관리자 권한 없이 인덱싱할 기본 사용자·프로그램·드라이브 폴더 목록을 반환합니다."""
     user_home = os.path.expanduser("~")
     candidates = [
         os.path.join(user_home, "Desktop"),
         os.path.join(user_home, "Documents"),
         os.path.join(user_home, "Downloads"),
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        "D:\\",
     ]
     folders = []
     for path in candidates:
-        if os.path.isdir(path) and path not in folders:
+        if path and os.path.isdir(path) and path not in folders:
             folders.append(path)
     return folders
 
