@@ -15,7 +15,7 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 - 🔍 **PC 파일 초고속 검색**: Everything 엔진을 연동해 컴퓨터 내 수백만 개의 파일을 1초 만에 찾아냅니다.
 - ⚡ **실시간 정보 수집**: 날씨, 주가 등 최신 정보를 네이버에서 직접 스크래핑하여 사실에 기반한 데이터만 제공합니다.
 - 📈 **주식 분석 서비스**: 삼성전자, 네이버 등 주요 종목의 기술적 지표(RSI, MACD 등)를 `yfinance`로 계산해 분석해 줍니다.
-- 🖥️ **쾌적한 UI**: PyQt5 기반의 깔끔한 인터페이스와 끊김 없는 타이핑 효과를 제공합니다.
+- 🖥️ **Bento 홈 대시보드 & 웜 다크 UI**: 시작 시 4대 퀵 카드(PC 파일 검색, 사내 문서 RAG, Java/SQL/정규식, 주가/날씨)와 원클릭 `🔄 RAG 재색인` 버튼을 제공하며, 대화를 시작하면 자동으로 채팅 화면으로 전환됩니다.
 - 🛡️ **간결한 응답 스타일**: 불필요한 인삿말을 빼고, 요청한 핵심 내용만 즉시 답변하는 비서 모드를 적용했습니다.
 
 ### 🛠️ 사용한 기술 (Tech Stack)
@@ -28,7 +28,7 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 **AI & NLP**
 
 - **Gemini (`gemini-2.5-flash`)**: 메인 언어 모델 코어 (API 연동). 로컬 GPU 사양 한계를 극복하고 초고속 응답을 제공합니다.
-- **Ollama (`llama3.2`)**: 오프라인/로컬용 예비(Fallback) 언어 모델. CPU 환경에 최적화된 경량 모델입니다.
+- **Ollama (`gemma4:e4b` / `qwen3.5:9b`)**: 오프라인/로컬용 언어 모델. `OLLAMA_NUM_CTX`, `OLLAMA_NUM_PREDICT`, `OLLAMA_THINK` 환경변수로 컨텍스트·생성 길이·Thinking 모드를 제어하며, 설치된 로컬 모델을 상단 드롭다운에서 바로 선택할 수 있습니다.
 - **ChromaDB**: 문서 검색을 위한 벡터 데이터베이스
 - **SentenceTransformers**: 텍스트 문맥 분석 및 실시간 임베딩
 
@@ -46,8 +46,8 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 
 개발 환경 설정이 번거롭다면 빌드된 파일을 바로 사용하세요.
 
-1. **Ollama (선택)**: `https://ollama.com`에서 다운로드 후 터미널에서 `ollama pull llama3.2` 실행 (로컬 모델 사용 시에만 필요)
-2. **Jarvis 실행**: 배포 폴더 내의 `jarvis.exe` 실행
+1. **Ollama (선택)**: `https://ollama.com`에서 다운로드 후 터미널에서 `ollama pull gemma4:e4b` (또는 `ollama pull qwen3.5:9b`) 실행 (로컬 모델 사용 시에만 필요)
+2. **Jarvis 실행**: 배포 폴더 내의 `jarvis.exe` 실행 (PC 파일 검색을 처음 사용할 때 상단 배지에 `권한 필요`가 표시되면 클릭해 Everything 서비스 권한을 허용해 주세요)
 
 ### 🥈 개발자용 (소스 구현)
 
@@ -63,7 +63,7 @@ pip install -r requirements.txt
 copy .env.example .env  # .env 파일에 필요한 API Key 입력
 
 # 3. 앱 실행
-python jarvis.py
+python scripts\jarvis.py
 ```
 
 ---
@@ -77,16 +77,21 @@ python jarvis.py
 
 ---
 
-## 🤖 3.5. Gemini 3.5 Flash 원격 모델 연동
+## 🤖 3.5. Gemini & 로컬 LLM 모델 연동
 
-로컬 AI 모델(`gemma3:4b`) 외에도 Google의 **Gemini 3.5 Flash** 클라우드 모델을 사용할 수 있습니다.
+로컬 AI 모델(`gemma4:e4b`, `qwen3.5:9b`) 외에도 Google의 **Gemini (`gemini-2.5-flash`)** 클라우드 모델을 사용할 수 있습니다.
 
 1. **API 키 발급**: [Google AI Studio](https://aistudio.google.com/)에서 API 키를 발급받습니다.
-2. **환경변수 등록**: 프로젝트 루트의 `.env` 파일에 발급받은 키를 기입합니다.
+2. **환경변수 등록**: 프로젝트 루트의 `.env` 파일에 발급받은 키와 로컬 모델 옵션을 기입합니다.
    ```env
    GEMINI_API_KEY=AIzaSy...
+   LLM_PROVIDER=gemini
+   OLLAMA_MODEL_NAME=gemma4:e4b
+   OLLAMA_NUM_CTX=4096
+   OLLAMA_NUM_PREDICT=1024
+   OLLAMA_THINK=false
    ```
-3. **모델 스위칭**: Jarvis 앱 실행 후 우측 상단의 모델 선택 드롭다운 상자에서 **`gemma3:4b (Local)`** 또는 **`Gemini 3.5 Flash (API)`**를 실시간으로 전환하며 대화하실 수 있습니다.
+3. **모델 스위칭**: Jarvis 앱 실행 후 우측 상단의 모델 선택 드롭다운에서 설치된 **로컬 Ollama 모델** 또는 **`Gemini (gemini-2.5-flash) (API)`**를 실시간으로 전환하며 대화할 수 있습니다. API 한도 초과나 네트워크 오류 시에는 로컬 모델로 자동 폴백됩니다.
 
 ---
 
@@ -115,10 +120,10 @@ Root/
 
 ### 문서 갱신 방법 (RAG)
 
-사내 규정이 바뀌어 PDF를 새로 넣었다면 아래 명령어를 실행해야 합니다.
+사내 규정이 바뀌어 PDF/문서를 새로 넣었다면 아래 두 가지 방법 중 하나로 재색인할 수 있습니다.
 
-1. `data/documents` 폴더에 새 PDF 업로드
-2. `python src/rag/ingest.py` 실행 (기존 데이터 초기화 및 재색인)
+1. `data/documents` 폴더에 새 문서 업로드
+2. Jarvis **홈 대시보드 우측 상단의 `🔄 RAG 재색인` 버튼** 클릭 (또는 터미널에서 `python src/rag/ingest.py` 실행)
 
 ---
 
@@ -148,9 +153,14 @@ scripts\build_jarvis.bat
 
 - 저사양 PC를 위해 마크다운 변환과 타이핑 애니메이션을 비동기로 처리하도록 최적화했습니다. 만약 느리다면 Ollama 모델이 실행 중인지, 리소스가 부족하지 않은지 확인해 주세요.
 
+**Q. PC 파일 검색이 `비활성` 또는 `권한 필요`로 뜹니다.**
+
+- Jarvis는 사용자의 기존 `Everything.exe`와 충돌하지 않도록 `-instance Jarvis` 독립 인스턴스로 HTTP 서버(기본 포트 `8888`)를 실행합니다.
+- 최초 1회 Windows 서비스 등록이 필요하므로 상단 배지를 클릭해 UAC 관리자 권한을 허용해 주세요. 이미 실행 중인 개인 Everything에서 HTTP 서버(포트 `8888`)를 켜두어도 바로 연동됩니다.
+
 **Q. 사내 문서를 물어봐도 엉뚱한 대답을 합니다.**
 
-- PDF를 수정한 뒤 `ingest.py`를 실행했는지 확인해 주세요. 최신 데이터가 벡터 DB에 반영되지 않았을 가능성이 큽니다.
+- 문서를 수정한 뒤 홈 대시보드의 **`🔄 RAG 재색인`** 버튼을 눌렀는지(또는 `ingest.py`를 실행했는지) 확인해 주세요. 최신 데이터가 벡터 DB에 반영되지 않았을 가능성이 큽니다.
 
 **Q. 왜 LangChain 같은 프레임워크를 쓰지 않았나요?**
 
