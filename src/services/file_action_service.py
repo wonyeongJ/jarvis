@@ -51,9 +51,10 @@ def move_path_to_recycle_bin(path):
 
         send2trash.send2trash(path)
     except ImportError:
+        escaped_path = path.replace("'", "''")
         powershell_command = (
             "Add-Type -AssemblyName Microsoft.VisualBasic; "
-            f"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{path}',"
+            f"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{escaped_path}',"
             "'OnlyErrorDialogs','SendToRecycleBin')"
         )
         subprocess.run(

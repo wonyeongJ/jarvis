@@ -50,14 +50,29 @@ def _request_everything_results(query, count=EVERYTHING_RESULT_LIMIT, timeout=(0
     return data.get("results", [])
 
 
-def is_everything_available():
-    """Everything HTTP 서버가 실제 검색 가능한 상태인지 확인합니다."""
+def get_everything_status():
+    """Everything HTTP 서버 및 인덱싱 상태를 상세하게 반환합니다."""
+    executable_path = os.path.join(EVERYTHING_BASE_DIR, "Everything.exe")
+    if not os.path.exists(executable_path):
+        return {"state": "executable_missing", "total_results": 0}
+
     try:
         data = _request_everything_payload("", count=5, timeout=(0.5, 1.5))
         total_results = int(data.get("totalResults", 0) or 0)
-        return total_results >= EVERYTHING_READY_MIN_TOTAL_RESULTS
+        if total_results >= EVERYTHING_READY_MIN_TOTAL_RESULTS:
+            return {"state": "ready", "total_results": total_results}
+        if total_results == 0 and not _is_everything_service_installed():
+            return {"state": "service_missing", "total_results": 0}
+        return {"state": "indexing", "total_results": total_results}
     except Exception:
-        return False
+        if not _is_everything_service_installed():
+            return {"state": "service_missing", "total_results": 0}
+        return {"state": "unavailable", "total_results": 0}
+
+
+def is_everything_available():
+    """Everything HTTP 서버가 실제 검색 가능한 상태인지 확인합니다."""
+    return get_everything_status()["state"] == "ready"
 
 
 def _kill_all_everything_processes():
@@ -83,6 +98,8 @@ def _is_jarvis_everything_running():
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=5,
         )
@@ -100,6 +117,8 @@ def _is_everything_service_installed():
             ["sc", "query", "Everything"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=3,
         )
@@ -150,11 +169,43 @@ auto_include_fixed_volumes=1
         print("Everything.ini 파일 쓰기 실패:", e)
 
 
-def start_everything():
-    """Everything 이 설치되어 있고 실행 중이 아니면 실행합니다.
+def _get_jarvis_everything_paths():
+    """Jarvis 전용 Everything 인스턴스의 설정 및 DB 경로를 반환합니다."""
+    data_dir = writable_path("everything")
+    os.makedirs(data_dir, exist_ok=True)
+    return (
+        os.path.join(data_dir, "Everything-Jarvis.ini"),
+        os.path.join(data_dir, "Everything-Jarvis.db"),
+    )
 
-    시스템에 설치된 다른 Everything(HTTP 서버 비활성) 이 실행 중인 경우에도
-    Jarvis assets 버전(HTTP 서버 활성)으로 교체합니다.
+
+def _write_jarvis_everything_ini(ini_path, port):
+    """Jarvis 전용 Everything.ini 파일을 생성/갱신합니다."""
+    ini_content = f"""[Everything]
+run_as_admin=0
+everything_service=1
+allow_multiple_instances=1
+http_server_enabled=1
+http_server_port={port}
+allow_http_server=1
+run_in_background=1
+show_tray_icon=0
+minimize_to_tray=1
+close_on_execute=0
+auto_include_fixed_volumes=1
+"""
+    try:
+        with open(ini_path, "w", encoding="utf-8") as f:
+            f.write(ini_content)
+    except Exception as e:
+        print("Everything-Jarvis.ini 파일 쓰기 실패:", e)
+
+
+def start_everything():
+    """Jarvis 전용 Everything 인스턴스(-instance Jarvis)를 시작합니다.
+
+    사용자의 개인 Everything.exe(관리자 권한 등)가 이미 실행 중이어도
+    충돌 없이 독립 인스턴스로 HTTP 서버(기본 8888)를 기동합니다.
     """
     executable_path = os.path.join(EVERYTHING_BASE_DIR, "Everything.exe")
     if not os.path.exists(executable_path):
@@ -164,32 +215,18 @@ def start_everything():
     if not _is_everything_service_installed():
         _install_everything_service(executable_path)
 
-    # APPDATA의 Everything.ini 파일을 업데이트하여 서비스 사용 및 포트를 바인딩시킵니다.
-    _update_appdata_everything_ini(EVERYTHING_PORT)
-
     if is_everything_available():
         return
 
-    try:
-        result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq Everything.exe", "/NH"],
-            capture_output=True,
-            text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        if "Everything.exe" in result.stdout:
-            # 프로세스가 있지만 HTTP 서버 응답 없음 →
-            # Jarvis assets 버전이 아닌 다른 인스턴스가 포트를 차지하고 있을 수 있으므로
-            # 모두 종료하고 assets 버전으로 교체한다.
-            _kill_all_everything_processes()
-    except Exception:
-        pass
+    ini_path, db_path = _get_jarvis_everything_paths()
+    _write_jarvis_everything_ini(ini_path, EVERYTHING_PORT)
 
-    # -startup 플래그로 윈도우 창이 팝업되지 않고 백그라운드 트레이로 조용히 실행합니다.
-    # 커스텀 config/db 지정을 없애 윈도우 백그라운드 서비스와 정상적으로 데이터베이스를 연동합니다.
     cmd_args = [
         executable_path,
-        "-startup"
+        "-startup",
+        "-instance", "Jarvis",
+        "-config", ini_path,
+        "-db", db_path,
     ]
 
     subprocess.Popen(

@@ -1,8 +1,9 @@
-﻿"""검색 관련 서비스를 한곳에서 묶어 제공하는 공용 진입점입니다."""
+"""검색 관련 서비스를 한곳에서 묶어 제공하는 공용 진입점입니다."""
 
 from services.document_search_service import search_documents, warm_up_rag_backend
 from services.local_file_search_service import (
     build_file_search_query,
+    get_everything_status,
     is_everything_available,
     launch_everything,
     resolve_file_selection_command,
@@ -14,6 +15,7 @@ from services.web_search_service import should_use_web_search, web_search, web_s
 
 __all__ = [
     "build_file_search_query",
+    "get_everything_status",
     "is_everything_available",
     "launch_everything",
     "resolve_file_selection_command",

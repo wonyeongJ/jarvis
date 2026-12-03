@@ -20,7 +20,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _ENV_LOADED = False
 
 
-DEFAULT_OLLAMA_MODEL_NAME = "llama3.2"
+DEFAULT_OLLAMA_MODEL_NAME = "gemma4:e4b"
+DEFAULT_OLLAMA_NUM_CTX = 4096
+DEFAULT_OLLAMA_NUM_PREDICT = 1024
 DEFAULT_EVERYTHING_PORT = 8888
 DEFAULT_RAG_COLLECTION_NAME = "jarvis_docs"
 DEFAULT_RAG_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
@@ -82,6 +84,22 @@ def get_int_env(name: str, default: int) -> int:
 def get_ollama_model_name() -> str:
     """Ollama 모델명을 반환합니다."""
     return get_env("OLLAMA_MODEL_NAME", DEFAULT_OLLAMA_MODEL_NAME)
+
+
+def get_ollama_num_ctx() -> int:
+    """Ollama 컨텍스트 윈도우 크기를 반환합니다."""
+    return get_int_env("OLLAMA_NUM_CTX", DEFAULT_OLLAMA_NUM_CTX)
+
+
+def get_ollama_num_predict() -> int:
+    """Ollama 최대 생성 토큰 수를 반환합니다."""
+    return get_int_env("OLLAMA_NUM_PREDICT", DEFAULT_OLLAMA_NUM_PREDICT)
+
+
+def get_ollama_think_enabled() -> bool:
+    """Thinking 지원 Ollama 모델의 추론 모드 활성화 여부를 반환합니다."""
+    value = (get_env("OLLAMA_THINK", "false") or "false").strip().lower()
+    return value in ("1", "true", "yes", "on")
 
 
 def get_everything_port() -> int:

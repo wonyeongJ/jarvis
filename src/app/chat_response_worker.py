@@ -11,7 +11,12 @@ import re
 import requests
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from core.settings import get_gemini_api_key
+from core.settings import (
+    get_gemini_api_key,
+    get_ollama_num_ctx,
+    get_ollama_num_predict,
+    get_ollama_think_enabled,
+)
 from core.request_routing import classify_user_request, summarize_project_folder
 from services.search_facade import (
     is_everything_available,
@@ -32,10 +37,6 @@ from services.stock_analysis_service import (
 MAX_HISTORY_MESSAGES = 6
 MAX_RAG_CONTEXT_CHARS = 1800
 MAX_SEARCH_RESULT_CHARS = 2200
-OLLAMA_MEMORY_SAVER_OPTIONS = {
-    "num_ctx": 1024,
-    "num_predict": 256,
-}
 
 
 class ChatResponseWorker(QThread):
@@ -109,27 +110,11 @@ class ChatResponseWorker(QThread):
 
         # ★ 기술적 분석 요청은 request_type에 무관하게 최우선으로 처리
         if is_stock_analysis_query(refined_query):
-            self.search_status.emit("📈 주식 기술적 분석 데이터를 수집하는 중입니다...")
-            analysis_text, analysis_error = run_technical_analysis(refined_query)
-            if analysis_text:
-                search_result = analysis_text
-                request_type = "stock_analysis"
-            elif analysis_error:
-                if self._is_stock_dependency_error(analysis_error):
-                    self.finished.emit(analysis_error)
-                    return
-                # 종목 미인식 등 → 웹 검색으로 fallback
-                search_result = self._run_web_search(refined_query)
-                if search_result is None:
-                    return
-                direct_forecast_answer = self._build_direct_forecast_answer(last_user_message, search_result)
-                if direct_forecast_answer:
-                    self.finished.emit(direct_forecast_answer)
-                    return
-                direct_weather_answer = self._build_direct_weather_answer(last_user_message, search_result)
-                if direct_weather_answer:
-                    self.finished.emit(direct_weather_answer)
-                    return
+            handled, search_result, request_type = self._handle_stock_or_web_fallback(
+                refined_query, last_user_message, request_type, warn_on_stock_fallback=False
+            )
+            if handled:
+                return
 
         if request_type == "pc":
             self.search_status.emit("🔎 PC 파일을 검색하는 중입니다...")
@@ -167,40 +152,15 @@ class ChatResponseWorker(QThread):
         elif request_type == "web":
             # ★ 기술적 분석 요청이면 yfinance 분석을 먼저 시도
             if is_stock_analysis_query(refined_query):
-                self.search_status.emit("📈 주식 기술적 분석 데이터를 수집하는 중입니다...")
-                analysis_text, analysis_error = run_technical_analysis(refined_query)
-                if analysis_text:
-                    search_result = analysis_text
-                    request_type = "stock_analysis"
-                elif analysis_error:
-                    if self._is_stock_dependency_error(analysis_error):
-                        self.finished.emit(analysis_error)
-                        return
-                    # 종목 미인식 또는 데이터 오류 → 일반 웹 검색으로 fallback
-                    self.search_status.emit(f"⚠️ 기술적 분석 실패 ({analysis_error}) — 웹 검색으로 전환합니다...")
-                    search_result = self._run_web_search(refined_query)
-                    if search_result is None:
-                        return
-                    direct_forecast_answer = self._build_direct_forecast_answer(last_user_message, search_result)
-                    if direct_forecast_answer:
-                        self.finished.emit(direct_forecast_answer)
-                        return
-                    direct_weather_answer = self._build_direct_weather_answer(last_user_message, search_result)
-                    if direct_weather_answer:
-                        self.finished.emit(direct_weather_answer)
-                        return
+                handled, search_result, request_type = self._handle_stock_or_web_fallback(
+                    refined_query, last_user_message, request_type, warn_on_stock_fallback=True
+                )
+                if handled:
+                    return
             else:
                 self.search_status.emit("🌐 웹 검색을 진행하는 중입니다...")
-                search_result = self._run_web_search(refined_query)
-                if search_result is None:
-                    return
-                direct_forecast_answer = self._build_direct_forecast_answer(last_user_message, search_result)
-                if direct_forecast_answer:
-                    self.finished.emit(direct_forecast_answer)
-                    return
-                direct_weather_answer = self._build_direct_weather_answer(last_user_message, search_result)
-                if direct_weather_answer:
-                    self.finished.emit(direct_weather_answer)
+                handled, search_result = self._run_web_search_with_direct_answer(refined_query, last_user_message)
+                if handled:
                     return
         elif request_type == "error":
             self.search_status.emit("🧯 오류 내용을 분석하는 중입니다...")
@@ -219,35 +179,15 @@ class ChatResponseWorker(QThread):
         elif should_use_web_search(refined_query):
             # ★ 기술적 분석 요청이면 yfinance 분석을 먼저 시도
             if is_stock_analysis_query(refined_query):
-                self.search_status.emit("📈 주식 기술적 분석 데이터를 수집하는 중입니다...")
-                analysis_text, analysis_error = run_technical_analysis(refined_query)
-                if analysis_text:
-                    search_result = analysis_text
-                    request_type = "stock_analysis"
-                elif analysis_error:
-                    if self._is_stock_dependency_error(analysis_error):
-                        self.finished.emit(analysis_error)
-                        return
-                    self.search_status.emit(f"⚠️ 기술적 분석 실패 ({analysis_error}) — 웹 검색으로 전환합니다...")
-                    search_result = self._run_web_search(refined_query)
-                    if search_result is None:
-                        return
-                    direct_weather_answer = self._build_direct_weather_answer(refined_query, search_result)
-                    if direct_weather_answer:
-                        self.finished.emit(direct_weather_answer)
-                        return
+                handled, search_result, request_type = self._handle_stock_or_web_fallback(
+                    refined_query, last_user_message, request_type, warn_on_stock_fallback=True
+                )
+                if handled:
+                    return
             else:
                 self.search_status.emit("🌐 웹 검색을 진행하는 중입니다...")
-                search_result = self._run_web_search(refined_query)
-                if search_result is None:
-                    return
-                direct_forecast_answer = self._build_direct_forecast_answer(last_user_message, search_result)
-                if direct_forecast_answer:
-                    self.finished.emit(direct_forecast_answer)
-                    return
-                direct_weather_answer = self._build_direct_weather_answer(last_user_message, search_result)
-                if direct_weather_answer:
-                    self.finished.emit(direct_weather_answer)
+                handled, search_result = self._run_web_search_with_direct_answer(refined_query, last_user_message)
+                if handled:
                     return
 
         messages = self._build_messages(last_user_message, now_str, request_type, document_context, search_result)
@@ -279,9 +219,14 @@ class ChatResponseWorker(QThread):
                     "temperature": 0.7
                 }
             }
-            # 일반 대화·간단한 질문은 thinking을 비활성화해 응답 속도를 높입니다.
-            # 웹 검색·코드·SQL·분석 등 복잡한 작업은 thinking을 유지합니다.
-            _is_simple_task = request_type in ("error", "dev") or (request_type is None and not self.regex_mode and not is_stock_analysis_query(last_user_message) and not self._is_weather_query(last_user_message))
+            # 일반 대화·간단한 질문만 thinking을 비활성화해 응답 속도를 높입니다.
+            # 오류 분석·코드·SQL·정규식·웹 검색·주식 분석 등 복잡한 작업은 thinking을 유지합니다.
+            _is_simple_task = (
+                request_type is None
+                and not self.regex_mode
+                and not is_stock_analysis_query(last_user_message)
+                and not self._is_weather_query(last_user_message)
+            )
             if _is_simple_task:
                 payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
                 payload["generationConfig"]["maxOutputTokens"] = 500
@@ -327,16 +272,16 @@ class ChatResponseWorker(QThread):
                     # 기타 오류는 문자열 일부 노출
                     error_desc = f"오류 발생({error_str[:30]}...)"
                 
+                from core.settings import get_ollama_model_name
                 self.streaming.emit(f"\n\n⚠️ Gemini API {error_desc} - 로컬 모델(Ollama)로 자동 전환합니다...\n\n")
                 self.provider = "ollama"
-                self.model_name = "llama3.2" # default fallback
+                self.model_name = get_ollama_model_name()
                 full_response = ""
 
         if self.provider == "ollama":
-            payload = {"model": self.model_name, "messages": messages, "stream": True, "options": OLLAMA_MEMORY_SAVER_OPTIONS}
+            payload = self._build_ollama_payload(messages, stream=True)
             try:
-                response = requests.post("http://localhost:11434/api/chat", json=payload, timeout=120, stream=True)
-                response.raise_for_status()
+                response = self._post_ollama_chat(payload, timeout=120, stream=True)
                 for line in response.iter_lines():
                     if not line:
                         continue
@@ -397,6 +342,61 @@ class ChatResponseWorker(QThread):
             self.finished.emit(final_text)
         else:
             self.finished.emit("응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
+
+    def _build_ollama_payload(self, messages, stream=True, think=None):
+        """Ollama /api/chat 요청 payload를 생성합니다."""
+        think_enabled = get_ollama_think_enabled() if think is None else think
+        return {
+            "model": self.model_name,
+            "messages": messages,
+            "stream": stream,
+            "think": think_enabled,
+            "options": {
+                "num_ctx": get_ollama_num_ctx(),
+                "num_predict": get_ollama_num_predict(),
+            },
+        }
+
+    def _post_ollama_chat(self, payload, timeout=120, stream=True):
+        """Ollama /api/chat을 호출하고, think 파라미터 미지원 시 자동으로 제거해 재시도합니다."""
+        url = "http://localhost:11434/api/chat"
+        response = requests.post(url, json=payload, timeout=timeout, stream=stream)
+        if response.status_code == 400 and "think" in payload:
+            fallback_payload = {k: v for k, v in payload.items() if k != "think"}
+            response = requests.post(url, json=fallback_payload, timeout=timeout, stream=stream)
+        response.raise_for_status()
+        return response
+
+    def _run_web_search_with_direct_answer(self, refined_query, last_user_message):
+        """웹 검색을 수행하고, 날씨/예보 직접 응답이 가능하면 즉시 완료합니다."""
+        search_result = self._run_web_search(refined_query)
+        if search_result is None:
+            return True, None
+        direct_forecast_answer = self._build_direct_forecast_answer(last_user_message, search_result)
+        if direct_forecast_answer:
+            self.finished.emit(direct_forecast_answer)
+            return True, None
+        direct_weather_answer = self._build_direct_weather_answer(last_user_message, search_result)
+        if direct_weather_answer:
+            self.finished.emit(direct_weather_answer)
+            return True, None
+        return False, search_result
+
+    def _handle_stock_or_web_fallback(self, refined_query, last_user_message, request_type, warn_on_stock_fallback=False):
+        """주식 기술적 분석을 시도하고, 실패 시 웹 검색으로 안전하게 폴백합니다."""
+        self.search_status.emit("📈 주식 기술적 분석 데이터를 수집하는 중입니다...")
+        analysis_text, analysis_error = run_technical_analysis(refined_query)
+        if analysis_text:
+            return False, analysis_text, "stock_analysis"
+        if analysis_error:
+            if self._is_stock_dependency_error(analysis_error):
+                self.finished.emit(analysis_error)
+                return True, None, request_type
+            if warn_on_stock_fallback:
+                self.search_status.emit(f"⚠️ 기술적 분석 실패 ({analysis_error}) — 웹 검색으로 전환합니다...")
+            handled, search_result = self._run_web_search_with_direct_answer(refined_query, last_user_message)
+            return handled, search_result, request_type
+        return False, None, request_type
 
     def _is_stock_dependency_error(self, error_message: str) -> bool:
         """yfinance 의존성 관련 오류 여부를 판단합니다."""
@@ -824,6 +824,9 @@ class ChatResponseWorker(QThread):
 
     def _refine_search_query(self, query):
         """LLM을 사용하여 사용자 질문을 웹 검색(네이버)에 최적화된 키워드로 변환합니다."""
+        if self.provider != "ollama":
+            return query
+
         # 최근 대화 문맥 추출 (최근 3개 메시지 정도)
         history_context = []
         # 현재 history 에 마지막 사용자 메시지가 이미 포함되어 있을 수 있으므로 슬라이싱에 주의
@@ -851,22 +854,20 @@ class ChatResponseWorker(QThread):
             f"사용자 질문: {query}\n"
             "검색어:"
         )
-        payload = {
-            "model": self.model_name,
-            "messages": [{"role": "user", "content": prompt}],
-            "stream": False,
-            "options": OLLAMA_MEMORY_SAVER_OPTIONS
-        }
+        payload = self._build_ollama_payload(
+            [{"role": "user", "content": prompt}],
+            stream=False,
+            think=False,
+        )
         try:
-            response = requests.post("http://localhost:11434/api/chat", json=payload, timeout=10)
-            if response.status_code == 200:
-                refined = response.json().get("message", {}).get("content", "").strip()
-                # 따옴표나 불필요한 공백 제거
-                refined = re.sub(r'["\']', '', refined).strip()
-                # 간혹 '검색어: 키워드' 형태로 나오는 경우 처리
-                if ":" in refined and len(refined.split(":")[0]) < 10:
-                    refined = refined.split(":", 1)[1].strip()
-                return refined if refined else query
+            response = self._post_ollama_chat(payload, timeout=(1.0, 6.0), stream=False)
+            refined = response.json().get("message", {}).get("content", "").strip()
+            # 따옴표나 불필요한 공백 제거
+            refined = re.sub(r'["\']', '', refined).strip()
+            # 간혹 '검색어: 키워드' 형태로 나오는 경우 처리
+            if ":" in refined and len(refined.split(":")[0]) < 10:
+                refined = refined.split(":", 1)[1].strip()
+            return refined if refined else query
         except Exception:
             pass
         return query

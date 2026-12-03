@@ -11,7 +11,7 @@ import sys
 import threading
 import warnings
 
-from PyQt5.QtCore import QTimer, Qt, pyqtSignal
+from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -49,7 +50,7 @@ from core.settings import (
 from core.request_routing import classify_user_request, looks_like_error_report
 from repositories.chat_repository import ChatRepository, DEFAULT_CHAT_TITLE, make_title
 from services.file_action_service import copy_path_to_desktop, move_path_to_recycle_bin
-from services.search_facade import is_everything_available, launch_everything, warm_up_rag_backend
+from services.search_facade import get_everything_status, launch_everything, warm_up_rag_backend
 from ui.styles import (
     APP_TOOLTIP_STYLE,
     CHAT_LIST_STYLE,
@@ -57,6 +58,7 @@ from ui.styles import (
     CHAT_SCROLL_AREA_STYLE,
     DANGER_OUTLINE_BUTTON_STYLE,
     HEADER_STYLE,
+    HOME_BUTTON_STYLE,
     HORIZONTAL_SEPARATOR_STYLE,
     INPUT_PANEL_STYLE,
     MESSAGE_CONTAINER_STYLE,
@@ -74,13 +76,12 @@ from ui.widgets import (
     AutoExpandingTextEdit,
     ChatMessageBubble,
     FileSearchResultsBubble,
+    HomeDashboardWidget,
     RegexTestPanel,
 )
 
 
 os.environ["QT_LOGGING_RULES"] = "*.warning=false;*.critical=false"
-logging.disable(logging.WARNING)
-warnings.filterwarnings("ignore")
 
 OLLAMA_MODEL_NAME = get_ollama_model_name()
 GEMINI_MODEL_NAME = get_gemini_model_name()
@@ -123,10 +124,27 @@ WELCOME_MESSAGE = """
 """
 
 
+class RagReindexWorker(QThread):
+    """사내 문서 벡터 DB를 백그라운드에서 재색인하는 워커입니다."""
+
+    finished_status = pyqtSignal(bool, str)
+
+    def run(self):
+        """documents 폴더 기준으로 벡터 DB를 다시 생성합니다."""
+        try:
+            from rag.ingest import rebuild_vector_db
+
+            rebuild_vector_db()
+            self.finished_status.emit(True, "재색인이 완료되었습니다.")
+        except Exception as error:
+            self.finished_status.emit(False, f"재색인 실패: {str(error)[:40]}")
+
+
 class JarvisMainWindow(QMainWindow):
     """Main application window."""
 
-    everything_status_signal = pyqtSignal(bool)
+    everything_status_signal = pyqtSignal(str)
+    MAX_EVERYTHING_POLL_ATTEMPTS = 15
 
     def __init__(self):
         """Initialize window state and timers."""
@@ -138,6 +156,7 @@ class JarvisMainWindow(QMainWindow):
         self.chat_session = ChatSession(self.chat_repository)
         self.stream_state = ChatStreamState()
         self.response_worker = None
+        self.reindex_worker = None
         self._last_chat_files = set()
         self._stream_flush_timer = QTimer(self)
         self._stream_flush_timer.timeout.connect(self._flush_stream_update)
@@ -151,6 +170,7 @@ class JarvisMainWindow(QMainWindow):
 
         self.everything_status_signal.connect(self._handle_everything_status)
         self.check_thread = None
+        self._everything_poll_attempts = 0
         self.everything_timer = QTimer(self)
         self.everything_timer.timeout.connect(self._update_everything_status)
         self.everything_timer.start(2000)
@@ -167,20 +187,68 @@ class JarvisMainWindow(QMainWindow):
             return
 
         def check():
-            ready = is_everything_available()
-            self.everything_status_signal.emit(ready)
+            status = get_everything_status()
+            self.everything_status_signal.emit(status.get("state", "unavailable"))
 
         self.check_thread = threading.Thread(target=check, daemon=True)
         self.check_thread.start()
 
-    def _handle_everything_status(self, ready):
+    def _handle_everything_status(self, state):
         """Reflect Everything readiness in the header badge."""
-        if ready:
+        self._everything_poll_attempts += 1
+
+        if state == "ready":
             self.everything_badge.setText("🔎 PC 검색 준비 완료")
             self.everything_badge.setStyleSheet(STATUS_BADGE_READY_STYLE)
+            self.everything_badge.setToolTip("Everything 로컬 파일 검색이 활성화되었습니다.")
+            self.everything_badge.setCursor(Qt.ArrowCursor)
             self.everything_timer.stop()
+            return
+
+        if state == "executable_missing":
+            self.everything_badge.setText("⚠️ Everything 없음")
+            self.everything_badge.setStyleSheet(STATUS_BADGE_IDLE_STYLE)
+            self.everything_badge.setToolTip("assets/everything/Everything.exe 파일을 찾을 수 없습니다.")
+            self.everything_timer.stop()
+            return
+
+        if state == "service_missing" and self._everything_poll_attempts >= 3:
+            self.everything_badge.setText("⚠️ PC 검색 권한 필요 (클릭)")
+            self.everything_badge.setStyleSheet(STATUS_BADGE_IDLE_STYLE)
+            self.everything_badge.setToolTip(
+                "Everything Windows 서비스가 설치되지 않았거나 UAC 권한이 거절되었습니다.\n"
+                "클릭하여 서비스 설치 및 PC 검색을 다시 시도할 수 있습니다."
+            )
+            self.everything_badge.setCursor(Qt.PointingHandCursor)
+            self.everything_timer.stop()
+            return
+
+        if self._everything_poll_attempts >= self.MAX_EVERYTHING_POLL_ATTEMPTS:
+            self.everything_badge.setText("⚠️ PC 검색 비활성 (클릭 재시도)")
+            self.everything_badge.setStyleSheet(STATUS_BADGE_IDLE_STYLE)
+            self.everything_badge.setToolTip(
+                "Everything HTTP 서버(포트 8888)에 연결할 수 없습니다.\n"
+                "기존 Everything 프로세스 충돌 또는 방화벽을 확인한 뒤 클릭해 재시도하세요."
+            )
+            self.everything_badge.setCursor(Qt.PointingHandCursor)
+            self.everything_timer.stop()
+            return
+
+        if state == "indexing":
+            self.everything_badge.setText("⏳ PC 파일 인덱싱 중...")
         else:
             self.everything_badge.setText("⏳ PC 검색 준비 중")
+
+    def _retry_everything_setup(self):
+        """사용자가 PC 검색 배지를 클릭했을 때 Everything 연동을 재시도합니다."""
+        if self.everything_badge.text().startswith("🔎"):
+            return
+        self._everything_poll_attempts = 0
+        self.everything_badge.setText("⏳ PC 검색 재시도 중...")
+        self.everything_badge.setStyleSheet(STATUS_BADGE_IDLE_STYLE)
+        threading.Thread(target=launch_everything, daemon=True).start()
+        if not self.everything_timer.isActive():
+            self.everything_timer.start(2000)
 
     def _show_chat_list_tooltip(self, event):
         """Show the full chat title as a tooltip."""
@@ -293,7 +361,15 @@ class JarvisMainWindow(QMainWindow):
         chat_panel_layout.setContentsMargins(0, 0, 0, 0)
         chat_panel_layout.setSpacing(0)
         chat_panel_layout.addWidget(self._build_chat_header())
-        chat_panel_layout.addWidget(self._build_message_scroll_area(), 1)
+
+        self.content_stack = QStackedWidget()
+        self.home_dashboard = HomeDashboardWidget()
+        self.home_dashboard.card_selected.connect(self._apply_dashboard_template)
+        self.home_dashboard.reindex_requested.connect(self._start_rag_reindex)
+        self.content_stack.addWidget(self.home_dashboard)
+        self.content_stack.addWidget(self._build_message_scroll_area())
+
+        chat_panel_layout.addWidget(self.content_stack, 1)
         chat_panel_layout.addWidget(self._build_input_panel(), 0)
         return chat_panel
 
@@ -313,8 +389,10 @@ class JarvisMainWindow(QMainWindow):
         header_layout.addWidget(self.chat_title_label)
         header_layout.addStretch()
 
-        self.everything_badge = QLabel("⏳ PC 검색 준비 중")
+        self.everything_badge = QPushButton("⏳ PC 검색 준비 중")
         self.everything_badge.setStyleSheet(STATUS_BADGE_IDLE_STYLE)
+        self.everything_badge.setFlat(True)
+        self.everything_badge.clicked.connect(self._retry_everything_setup)
         header_layout.addWidget(self.everything_badge)
 
         self.model_selector = QComboBox()
@@ -339,17 +417,55 @@ class JarvisMainWindow(QMainWindow):
             }
         """
         self.model_selector.setStyleSheet(model_selector_style)
-        self.model_selector.addItem(f"{OLLAMA_MODEL_NAME} (Local)", {"provider": "ollama", "model": OLLAMA_MODEL_NAME})
-        self.model_selector.addItem("Gemini 2.5 Flash (API)", {"provider": "gemini", "model": "gemini-2.5-flash"})
-        
-        if DEFAULT_LLM_PROVIDER == "gemini":
-            self.model_selector.setCurrentIndex(1)
-        else:
-            self.model_selector.setCurrentIndex(0)
-            
+        self._populate_model_selector()
         self.model_selector.currentIndexChanged.connect(self.handle_model_changed)
         header_layout.addWidget(self.model_selector)
         return header
+
+    def _populate_model_selector(self):
+        """로컬 Ollama 설치 모델과 Gemini API 모델을 드롭다운에 등록합니다."""
+        local_models = [OLLAMA_MODEL_NAME]
+        try:
+            import requests
+
+            resp = requests.get("http://localhost:11434/api/tags", timeout=0.6)
+            if resp.status_code == 200:
+                for model_info in resp.json().get("models", []):
+                    name = model_info.get("name", "").strip()
+                    if not name or "llama" in name.lower():
+                        continue
+                    if name not in local_models:
+                        local_models.append(name)
+        except Exception:
+            pass
+
+        for model_name in local_models:
+            self.model_selector.addItem(
+                f"{model_name} (Local)",
+                {"provider": "ollama", "model": model_name},
+            )
+
+        gemini_index = self.model_selector.count()
+        self.model_selector.addItem(
+            f"Gemini ({GEMINI_MODEL_NAME}) (API)",
+            {"provider": "gemini", "model": GEMINI_MODEL_NAME},
+        )
+
+        if DEFAULT_LLM_PROVIDER == "gemini":
+            self.model_selector.setCurrentIndex(gemini_index)
+        else:
+            self.model_selector.setCurrentIndex(0)
+
+    def _format_worker_model_label(self):
+        """현재 워커가 사용하는 모델의 UI 라벨 문자열을 반환합니다."""
+        worker = getattr(self, "response_worker", None)
+        if not worker:
+            return "🤖 Jarvis"
+        provider = getattr(worker, "provider", "ollama")
+        model_name = getattr(worker, "model_name", OLLAMA_MODEL_NAME)
+        if provider == "gemini":
+            return f"🤖 {model_name} (API)"
+        return f"🦙 {model_name} (Local)"
 
     def handle_model_changed(self, index):
         """모델 스위칭 시 API 키가 필요한 경우 예외를 검증합니다."""
@@ -396,22 +512,53 @@ class JarvisMainWindow(QMainWindow):
 
         input_layout = QHBoxLayout(self.input_area)
         input_layout.setContentsMargins(16, 12, 16, 12)
-        input_layout.setSpacing(0)
+        input_layout.setSpacing(8)
 
         self.input = AutoExpandingTextEdit()
         self.input.submit.connect(self.handle_send_message)
-        input_layout.addWidget(self.input)
+        input_layout.addWidget(self.input, 1)
+
+        self.home_button = QPushButton("🏠 홈")
+        self.home_button.setCursor(Qt.PointingHandCursor)
+        self.home_button.setStyleSheet(HOME_BUTTON_STYLE)
+        self.home_button.setToolTip("홈 대시보드로 돌아갑니다.")
+        self.home_button.clicked.connect(self.start_new_chat)
+        input_layout.addWidget(self.home_button, 0)
         return self.input_area
 
+    def _apply_dashboard_template(self, template_text):
+        """홈 대시보드 카드 클릭 시 입력창에 예시 문구를 채우고 포커스를 줍니다."""
+        if template_text:
+            self.input.setPlainText(template_text)
+            cursor = self.input.textCursor()
+            cursor.movePosition(cursor.End)
+            self.input.setTextCursor(cursor)
+        self.input.setFocus()
+
+    def _start_rag_reindex(self):
+        """RAG 벡터 DB 재색인을 백그라운드 워커로 실행합니다."""
+        if self.reindex_worker and self.reindex_worker.isRunning():
+            return
+        self.home_dashboard.set_reindexing(True, "문서 색인 중...")
+        self.reindex_worker = RagReindexWorker()
+        self.reindex_worker.finished_status.connect(self._handle_rag_reindex_finished)
+        self.reindex_worker.start()
+
+    def _handle_rag_reindex_finished(self, ok, message):
+        """RAG 재색인 완료 상태를 대시보드에 반영합니다."""
+        self.home_dashboard.set_reindexing(False, message)
+        if not ok:
+            QMessageBox.warning(self, "RAG 재색인 오류", message)
+
     def start_new_chat(self):
-        """Start a new chat session."""
+        """Start a new chat session and display the home dashboard."""
         if self.chat_session.has_messages():
             self.save_current_chat()
         self.chat_session.reset()
         self.clear_message_area()
-        self.chat_title_label.setText(DEFAULT_CHAT_TITLE)
+        self.chat_title_label.setText("홈 대시보드")
         self.chat_list.clearSelection()
-        self.append_assistant_message(WELCOME_MESSAGE, save_to_session=False)
+        self.content_stack.setCurrentWidget(self.home_dashboard)
 
     def append_user_message(self, text):
         """Append a user message bubble."""
@@ -428,11 +575,7 @@ class JarvisMainWindow(QMainWindow):
         if text == WELCOME_MESSAGE:
             bubble.set_model_label("🤖 Jarvis")
         elif getattr(self, "response_worker", None):
-            provider = getattr(self.response_worker, "provider", "ollama")
-            if provider == "gemini":
-                model_label = "🤖 Gemini API"
-            else:
-                model_label = "🦙 Llama 3.2 (Local)"
+            model_label = self._format_worker_model_label()
             bubble.set_model_label(model_label)
             bubble.setProperty("model_label", model_label)
             
@@ -463,6 +606,7 @@ class JarvisMainWindow(QMainWindow):
 
         self.input.clear()
         self.input.setEnabled(False)
+        self.content_stack.setCurrentWidget(self.scroll)
 
         if looks_like_error_report(text) and len(text) > 50:
             self._show_mode_badge("🧯 오류 분석 모드")
@@ -513,10 +657,14 @@ class JarvisMainWindow(QMainWindow):
 
     def _remove_pending_status_bubble(self):
         """Remove the pending status bubble and reset stream state."""
-        pending_item = self.chat_layout.itemAt(self.chat_layout.count() - 2)
-        pending_widget = pending_item.widget() if pending_item else None
-        if pending_widget:
-            pending_widget.setParent(None)
+        pending_widget = self.stream_state.bubble
+        if pending_widget is None and self.chat_layout.count() >= 2:
+            candidate = self.chat_layout.itemAt(self.chat_layout.count() - 2).widget()
+            if candidate and candidate.property("temp"):
+                pending_widget = candidate
+        if pending_widget is not None:
+            self.chat_layout.removeWidget(pending_widget)
+            pending_widget.deleteLater()
         self.stream_state.reset_stream()
 
     def _restore_input_ready_state(self):
@@ -573,11 +721,7 @@ class JarvisMainWindow(QMainWindow):
             
             # 응답이 실제로 시작되는 시점에 현재 Worker가 사용하는 모델을 UI에 각인시킵니다.
             if self.response_worker:
-                provider = getattr(self.response_worker, "provider", "ollama")
-                if provider == "gemini":
-                    model_label = f"🤖 Gemini API"
-                else:
-                    model_label = f"🦙 Llama 3.2 (Local)"
+                model_label = self._format_worker_model_label()
                 bubble.set_model_label(model_label)
                 bubble.setProperty("model_label", model_label) # 상태 저장을 위해 속성으로도 저장
 
@@ -668,6 +812,32 @@ class JarvisMainWindow(QMainWindow):
         self._stream_flush_timer.stop()
         response = self.stream_state.text
 
+        # 폴백이 일어났다면 UI의 모델 셀렉터도 실제 응답한 모델로 업데이트해 줍니다.
+        if getattr(self, "response_worker", None):
+            final_provider = getattr(self.response_worker, "provider", "ollama")
+            final_model = getattr(self.response_worker, "model_name", None)
+            current_idx = self.model_selector.currentIndex()
+            current_provider = self.model_selector.itemData(current_idx).get("provider") if current_idx >= 0 else None
+
+            if final_provider != current_provider:
+                new_idx = None
+                for i in range(self.model_selector.count()):
+                    item_data = self.model_selector.itemData(i) or {}
+                    if item_data.get("provider") == final_provider and (
+                        final_model is None or item_data.get("model") == final_model
+                    ):
+                        new_idx = i
+                        break
+                if new_idx is None:
+                    for i in range(self.model_selector.count()):
+                        if (self.model_selector.itemData(i) or {}).get("provider") == final_provider:
+                            new_idx = i
+                            break
+                if new_idx is not None:
+                    self.model_selector.blockSignals(True)
+                    self.model_selector.setCurrentIndex(new_idx)
+                    self.model_selector.blockSignals(False)
+
         if self.stream_state.bubble:
             self.stream_state.render_to_bubble(response)
             self.stream_state.reset_stream()
@@ -692,9 +862,13 @@ class JarvisMainWindow(QMainWindow):
         if compiled_pattern_match:
             return compiled_pattern_match.group(1)
 
-        inline_code_match = re.search(r'([^\n]{3,80})', text)
+        code_block_match = re.search(r'```(?:\w+)?\s*\n([^\n`]{1,120})', text)
+        if code_block_match:
+            return code_block_match.group(1).strip()
+
+        inline_code_match = re.search(r'`([^`\n]{2,100})`', text)
         if inline_code_match:
-            return inline_code_match.group(1)
+            return inline_code_match.group(1).strip()
         return ""
 
     def save_current_chat(self):
@@ -745,6 +919,7 @@ class JarvisMainWindow(QMainWindow):
 
         self.chat_title_label.setText(self.chat_session.title_or_default(data))
         self.clear_message_area()
+        self.content_stack.setCurrentWidget(self.scroll)
         for message in self.chat_session.messages:
             bubble = ChatMessageBubble(message["text"], message["role"] == "user")
             self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
@@ -778,6 +953,21 @@ class JarvisMainWindow(QMainWindow):
                 self.chat_title_label.setText(DEFAULT_CHAT_TITLE)
                 self.start_new_chat()
             self.reload_chat_list()
+
+    def closeEvent(self, event):
+        """창 종료 시 타이머, 진행 중인 워커, 현재 대화를 안전하게 정리합니다."""
+        self.everything_timer.stop()
+        self.chat_list_watcher_timer.stop()
+        self._stream_flush_timer.stop()
+        if self.chat_session.has_messages():
+            self.save_current_chat()
+        if self.response_worker and self.response_worker.isRunning():
+            self.response_worker.quit()
+            self.response_worker.wait(1000)
+        if self.reindex_worker and self.reindex_worker.isRunning():
+            self.reindex_worker.quit()
+            self.reindex_worker.wait(1000)
+        super().closeEvent(event)
 
 
 def main():

@@ -14,6 +14,8 @@ from PyQt5.QtCore import QObject, QTimer, QRect, QSize, Qt, pyqtSignal, QRunnabl
 from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtWidgets import (
     QApplication,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -21,6 +23,7 @@ from PyQt5.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMessageBox,
+    QPushButton,
     QSizePolicy,
     QStyledItemDelegate,
     QTextBrowser,
@@ -38,10 +41,12 @@ from services.file_action_service import (
 )
 from ui.styles import (
     ASSISTANT_MESSAGE_STYLE,
+    BENTO_CARD_STYLE,
     CONTEXT_MENU_STYLE,
     FILE_RESULTS_HEADER_STYLE,
     FILE_RESULTS_LIST_STYLE,
     PASTED_BADGE_STYLE,
+    RAG_REINDEX_BUTTON_STYLE,
     REGEX_PANEL_LABEL_STYLE,
     REGEX_PANEL_TITLE_STYLE,
     REGEX_PATTERN_INPUT_STYLE,
@@ -655,3 +660,158 @@ class ChatMessageBubble(QWidget):
             next_text = self._pending_text
             self._pending_text = None
             self._start_async_render(next_text)
+
+
+class BentoActionCard(QFrame):
+    """홈 대시보드에서 클릭 가능한 기능 안내 카드입니다."""
+
+    clicked = pyqtSignal(str)
+
+    def __init__(self, title, badge_text, badge_bg, badge_fg, title_color, description, example_text, prompt_template, parent=None):
+        """카드 UI 와 클릭 시 전달할 프롬프트 템플릿을 초기화합니다."""
+        super().__init__(parent)
+        self.prompt_template = prompt_template
+        self.setObjectName("BentoCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet(BENTO_CARD_STYLE)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(8)
+
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        title_label = QLabel(title)
+        title_label.setStyleSheet(f"color: {title_color}; font-size: 14px; font-weight: bold; background: transparent;")
+        top_row.addWidget(title_label)
+        top_row.addStretch()
+
+        badge_label = QLabel(badge_text)
+        badge_label.setStyleSheet(
+            f"background: {badge_bg}; color: {badge_fg}; font-size: 10px; font-weight: bold; "
+            "padding: 2px 8px; border-radius: 6px;"
+        )
+        top_row.addWidget(badge_label)
+        layout.addLayout(top_row)
+
+        desc_label = QLabel(description)
+        desc_label.setWordWrap(True)
+        desc_label.setStyleSheet("color: #A8A29E; font-size: 12px; background: transparent;")
+        layout.addWidget(desc_label)
+
+        example_label = QLabel(example_text)
+        example_label.setStyleSheet("color: #78716C; font-size: 11px; background: transparent;")
+        layout.addWidget(example_label)
+
+    def mousePressEvent(self, event):
+        """좌클릭 시 프롬프트 템플릿 시그널을 발생시킵니다."""
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit(self.prompt_template)
+        super().mousePressEvent(event)
+
+
+class HomeDashboardWidget(QWidget):
+    """새 채팅 시작 시 표시되는 Jarvis 홈 대시보드 위젯입니다."""
+
+    card_selected = pyqtSignal(str)
+    reindex_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        """인사말, RAG 재색인 버튼, 4대 Bento 카드를 배치합니다."""
+        super().__init__(parent)
+        self.setStyleSheet("background: #141413;")
+
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(36, 32, 36, 24)
+        outer_layout.setSpacing(20)
+        outer_layout.addStretch(1)
+
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
+
+        greeting_col = QVBoxLayout()
+        greeting_col.setSpacing(4)
+        greeting_title = QLabel("안녕하십니까, 마스터.")
+        greeting_title.setStyleSheet("color: #F5F5F4; font-size: 22px; font-weight: bold; background: transparent;")
+        greeting_sub = QLabel("원하시는 작업을 선택하시거나 아래 입력창에 바로 하명하십시오.")
+        greeting_sub.setStyleSheet("color: #A8A29E; font-size: 13px; background: transparent;")
+        greeting_col.addWidget(greeting_title)
+        greeting_col.addWidget(greeting_sub)
+        header_row.addLayout(greeting_col)
+        header_row.addStretch()
+
+        reindex_col = QVBoxLayout()
+        reindex_col.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        reindex_col.setSpacing(4)
+        self.reindex_button = QPushButton("🔄 RAG 재색인")
+        self.reindex_button.setCursor(Qt.PointingHandCursor)
+        self.reindex_button.setStyleSheet(RAG_REINDEX_BUTTON_STYLE)
+        self.reindex_button.clicked.connect(self.reindex_requested.emit)
+        reindex_col.addWidget(self.reindex_button)
+
+        self.reindex_status_label = QLabel("")
+        self.reindex_status_label.setStyleSheet("color: #78716C; font-size: 11px; background: transparent;")
+        self.reindex_status_label.setAlignment(Qt.AlignRight)
+        reindex_col.addWidget(self.reindex_status_label)
+        header_row.addLayout(reindex_col)
+        outer_layout.addLayout(header_row)
+
+        cards_grid = QGridLayout()
+        cards_grid.setSpacing(14)
+
+        card_specs = [
+            (
+                "🔎 PC 파일 즉시 검색",
+                "Everything",
+                "#2A261F",
+                "#FCD34D",
+                "#FBBF24",
+                "회의록, PDF, 엑셀 파일을 찾아 바로 열거나 바탕화면으로 복사합니다.",
+                '예: "내 PC에서 회의록 찾아줘"',
+                "내 PC에서 ",
+            ),
+            (
+                "📚 사내 문서 RAG",
+                "로컬 벡터DB",
+                "#162922",
+                "#6EE7B7",
+                "#34D399",
+                "인사 규정, 연차, 법인카드, 복리후생 문서를 근거로 정확히 답변합니다.",
+                '예: "연차 규정 알려줘"',
+                "사내 규정에서 ",
+            ),
+            (
+                "💻 Java / Oracle SQL / 정규식",
+                "엔지니어링",
+                "#1A2433",
+                "#93C5FD",
+                "#60A5FA",
+                "스택트레이스 원인 분석, Oracle 쿼리 작성, 정규식 라이브 테스트를 지원합니다.",
+                '예: "이메일 검증 Java 정규식 만들어줘"',
+                "",
+            ),
+            (
+                "📈 주가 · 실시간 날씨",
+                "실시간 데이터",
+                "#2E1D27",
+                "#F9A8D4",
+                "#F472B6",
+                "RSI·MACD·볼린저밴드 기술적 분석과 지역별 오늘·내일 날씨를 조회합니다.",
+                '예: "삼성전자 주가 기술적 분석해줘"',
+                "오늘 ",
+            ),
+        ]
+
+        for idx, spec in enumerate(card_specs):
+            card = BentoActionCard(*spec)
+            card.clicked.connect(self.card_selected.emit)
+            cards_grid.addWidget(card, idx // 2, idx % 2)
+
+        outer_layout.addLayout(cards_grid)
+        outer_layout.addStretch(2)
+
+    def set_reindexing(self, busy: bool, status_text: str = ""):
+        """RAG 재색인 버튼 상태와 안내 문구를 갱신합니다."""
+        self.reindex_button.setEnabled(not busy)
+        self.reindex_button.setText("⏳ 색인 중..." if busy else "🔄 RAG 재색인")
+        self.reindex_status_label.setText(status_text)
