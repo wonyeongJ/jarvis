@@ -50,6 +50,15 @@ def _request_everything_results(query, count=EVERYTHING_RESULT_LIMIT, timeout=(0
     return data.get("results", [])
 
 
+def _is_http_server_responding():
+    """Everything HTTP 서버(포트)가 이미 응답 중인지 확인합니다."""
+    try:
+        _request_everything_payload("", count=1, timeout=(0.4, 1.0))
+        return True
+    except Exception:
+        return False
+
+
 def get_everything_status():
     """Everything HTTP 서버 및 인덱싱 상태를 상세하게 반환합니다."""
     executable_path = os.path.join(EVERYTHING_BASE_DIR, "Everything.exe")
@@ -61,12 +70,8 @@ def get_everything_status():
         total_results = int(data.get("totalResults", 0) or 0)
         if total_results >= EVERYTHING_READY_MIN_TOTAL_RESULTS:
             return {"state": "ready", "total_results": total_results}
-        if total_results == 0 and not _is_everything_service_installed():
-            return {"state": "service_missing", "total_results": 0}
         return {"state": "indexing", "total_results": total_results}
     except Exception:
-        if not _is_everything_service_installed():
-            return {"state": "service_missing", "total_results": 0}
         return {"state": "unavailable", "total_results": 0}
 
 
@@ -179,11 +184,29 @@ def _get_jarvis_everything_paths():
     )
 
 
+def _get_default_index_folders():
+    """관리자 권한 없이 빠르게 인덱싱할 기본 사용자 폴더 목록을 반환합니다."""
+    user_home = os.path.expanduser("~")
+    candidates = [
+        os.path.join(user_home, "Desktop"),
+        os.path.join(user_home, "Documents"),
+        os.path.join(user_home, "Downloads"),
+    ]
+    folders = []
+    for path in candidates:
+        if os.path.isdir(path) and path not in folders:
+            folders.append(path)
+    return folders
+
+
 def _write_jarvis_everything_ini(ini_path, port):
     """Jarvis 전용 Everything.ini 파일을 생성/갱신합니다."""
+    folders = _get_default_index_folders()
+    escaped_folders = ",".join(f'"{p.replace(chr(92), chr(92) * 2)}"' for p in folders)
+    flags = ",".join("1" for _ in folders)
     ini_content = f"""[Everything]
 run_as_admin=0
-everything_service=1
+everything_service=0
 allow_multiple_instances=1
 http_server_enabled=1
 http_server_port={port}
@@ -192,7 +215,10 @@ run_in_background=1
 show_tray_icon=0
 minimize_to_tray=1
 close_on_execute=0
-auto_include_fixed_volumes=1
+auto_include_fixed_volumes=0
+folders={escaped_folders}
+folder_monitor_changes={flags}
+folder_update_types={flags}
 """
     try:
         with open(ini_path, "w", encoding="utf-8") as f:
@@ -204,18 +230,14 @@ auto_include_fixed_volumes=1
 def start_everything():
     """Jarvis 전용 Everything 인스턴스(-instance Jarvis)를 시작합니다.
 
-    사용자의 개인 Everything.exe(관리자 권한 등)가 이미 실행 중이어도
-    충돌 없이 독립 인스턴스로 HTTP 서버(기본 8888)를 기동합니다.
+    이미 HTTP 서버(포트 8888)가 응답 중이면 중복 실행(bind 10048 오류)을 막기 위해
+    새 프로세스를 띄우지 않습니다.
     """
     executable_path = os.path.join(EVERYTHING_BASE_DIR, "Everything.exe")
     if not os.path.exists(executable_path):
         return
 
-    # Windows 서비스 등록 확인 및 자동 설치 (최초 1회 UAC 권한 요구)
-    if not _is_everything_service_installed():
-        _install_everything_service(executable_path)
-
-    if is_everything_available():
+    if _is_http_server_responding():
         return
 
     ini_path, db_path = _get_jarvis_everything_paths()

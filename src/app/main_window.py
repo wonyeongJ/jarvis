@@ -518,10 +518,10 @@ class JarvisMainWindow(QMainWindow):
         self.input.submit.connect(self.handle_send_message)
         input_layout.addWidget(self.input, 1)
 
-        self.home_button = QPushButton("🏠 홈")
+        self.home_button = QPushButton("📊 대시보드")
         self.home_button.setCursor(Qt.PointingHandCursor)
         self.home_button.setStyleSheet(HOME_BUTTON_STYLE)
-        self.home_button.setToolTip("홈 대시보드로 돌아갑니다.")
+        self.home_button.setToolTip("대시보드로 돌아갑니다.")
         self.home_button.clicked.connect(self.start_new_chat)
         input_layout.addWidget(self.home_button, 0)
         return self.input_area
