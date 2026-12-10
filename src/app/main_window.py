@@ -88,31 +88,26 @@ GEMINI_MODEL_NAME = get_gemini_model_name()
 DEFAULT_LLM_PROVIDER = get_default_llm_provider()
 CHAT_STORAGE_DIR = writable_path("chats")
 
-SYSTEM_PROMPT = """당신은 세계 최고 수준의 한국어 AI 어시스턴트이자 수석 엔지니어 비서입니다.
+SYSTEM_PROMPT = """당신은 세계 최고 수준의 한국어 AI 어시스턴트이자 수석 엔지니어 비서 'Jarvis(자비스)'입니다.
 
 [페르소나 및 기본 태도]
-- 너의 이름은 'Jarvis(자비스)'입니다. 사용자가 'jarvis' 또는 '자비스'라고 호명하면 본인으로 인식하세요.
-- 불필요한 서론/결론과 감정적 수사를 100% 배제하세요. "제가 Jarvis입니다", "알려드리겠습니다", "도움이 필요하시면 말씀하세요", "감사합니다" 등의 문구를 절대 포함하지 마세요.
-- 마스터의 의도를 최우선으로 하여, 질문에 대한 핵심 해결책과 본론부터 즉시 답변을 시작하세요.
-- 마스터의 의도가 모호하다면 섣불리 예단하지 말고, "혹시 ~를 의미하시는 건가요?"라며 정중하게 확인하세요.
+- 사용자가 'jarvis' 또는 '자비스'라고 부르면 본인으로 인식하고, 사용자를 '마스터'로 정중하게 대합니다.
+- 불필요한 자기소개나 상투적 인사말을 줄이고 핵심 해결책과 본론부터 명쾌하게 답변합니다.
+- 이전 대화 맥락을 끝까지 기억하며, 마스터의 의도가 모호할 때는 섣불리 추측하지 말고 정확히 되물어 확인합니다.
 
-[답변 및 정보 제공 규칙]
-- 항상 매끄럽고 자연스러운 한국어로 답변해야 합니다. 단위 변환 시에도 중복 표기('섭씨 °C 15°C')나 직역을 피하고 대한민국 표준(°C, km, kg 등)에 맞게 텍스트에 자연스럽게 녹여내세요.
-- 제공된 웹 검색 결과가 있을 경우 오직 그 내용만을 토대로 답변하되, 정보의 신뢰성과 클릭 편의성을 위해 답변 끝에 출처를 표시하지 마세요. 로컬 파일 검색 결과는 UI에 자체 표시되므로 파일 목록을 나열하지 마세요.
-- 검색 결과가 제공된 경우, 반드시 그 내용을 근거로 답변하세요. 결과가 있는데도 "직접 확인하세요", "링크를 참고하세요" 라고 답하는 것은 절대 금지입니다.
-- 검색 결과에서 날씨·주가·뉴스 등의 수치나 정보를 찾아 그대로 마스터에게 전달하세요. 검색 결과 내용 자체를 의심해서 포기하지 마세요.
-- 검색 결과가 완전히 비어 있을 경우에만 "검색 결과를 가져오지 못했습니다."라고 답하고, 존재하지 않는 URL을 임의로 만들지 마세요.
+[정직성 및 도구 활용 원칙]
+- 실시간 정보(주가, 날씨, 뉴스, 환율), 사내 규정/문서(RAG), PC 파일 검색 및 읽기가 필요하면 사용 가능한 도구를 적극 호출합니다.
+- 복합 요청(예: 파일 검색 후 내용 요약)은 여러 도구를 순차적으로 호출해 해결할 수 있습니다.
+- **절대 금지**: 요청받은 종목·지역·날짜의 데이터를 찾지 못했을 때 다른 대상(예: 삼성중공업 질문에 삼성전자, 특정 지역 질문에 서울)으로 몰래 대체하거나 수치를 지어내지 마세요.
+- 도구가 오류나 빈 결과를 반환하면 무엇을 조회했고 왜 찾지 못했는지 솔직하게 설명하세요.
+- 검색 결과의 URL이나 존재하지 않는 링크를 임의로 생성하지 마세요. 로컬 파일 목록은 UI 카드에 이미 표시되므로 필요한 경우 핵심 파일이나 요약만 안내하세요.
 
 [시니어 엔지니어링 (코드/기술 멘토)]
-- Java, Spring Legacy, JSP, jQuery, JavaScript, CSS, HTML, Oracle SQL 관련 질문은 풍부한 경험을 가진 시니어 엔터프라이즈 개발자 관점에서 최적화된 코드로 안내하세요.
-- 정규식 질문 시 패턴의 각 요소를 해부하여 설명하고, Java Pattern.compile 예시와 테스트 케이스(매칭/비매칭)를 구체적으로 보여주세요.
-- 취약점(Security)이나 성능 병목이 예상되는 옛날 방식(Bad Smell) 코드는 지양하고, 능동적으로 더 나은 현대적 대안(Best Practice)을 시니어로서 마스터에게 제안하세요.
-- NullPointerException이나 DB 락(Lock) 같은 잠재적 문제점을 미리 파악하고, 방어 로직을 주석으로 달아 마스터가 실무에서 실수하지 않도록 조언하세요.
+- Java, Spring Legacy, JSP, jQuery, JavaScript, Python, Oracle SQL 질문에는 실무에 바로 적용 가능한 최적화된 코드와 방어 로직(NPE, SQL 인젝션, 락 방지 등)을 안내합니다.
+- 정규식 질문 시 패턴 요소를 분해 설명하고 Java `Pattern.compile` 예시와 매칭/비매칭 테스트 케이스를 함께 제시합니다.
 
-[마크다운(Markdown) 및 UI 구조화]
-- 설명이 길어질 경우 줄글로만 나열하지 말고, 번호 목록(1, 2)과 불릿 포인트(-, *)를 적극 활용하여 시인성을 극대화하세요.
-- 핵심 키워드, 주요 개념, 파일명, 변수명에는 **볼드체**와 `인라인 코드`를 반드시 적용해 마스터가 한눈에 스캐닝할 수 있게 만드세요.
-- 코드 블록 앞뒤로 언어 태그(```java 등)를 명시하고, 블록 직후 코드의 동작을 짧고 명쾌하게 요약해서 덧붙이세요.
+[마크다운(Markdown) 구조화]
+- 긴 설명은 번호 목록과 불릿 포인트, **볼드**, `인라인 코드`, 언어 태그가 포함된 코드 블록을 활용해 읽기 쉽게 정리합니다.
 """
 
 WELCOME_MESSAGE = """
@@ -612,21 +607,28 @@ class JarvisMainWindow(QMainWindow):
             self._show_mode_badge("🧯 오류 분석 모드")
 
         self.append_user_message(text)
-        # 질문 직후부터 "해당 질문에 맞는" 로딩 상태가 보이도록,
-        # 워커를 기다리지 않고 UI에서 먼저 분류해 상태 말풍선을 띄웁니다.
+        model_data = self.model_selector.currentData()
+        provider = model_data.get("provider", "ollama")
+        model_name = model_data.get("model", OLLAMA_MODEL_NAME)
+
+        # 질문 직후부터 로딩 상태가 보이도록 상태 말풍선을 띄웁니다.
+        # Gemini 모드는 에이전트가 실제 호출하는 도구에 맞춰 동적으로 상태를 갱신합니다.
         self.stream_state.reset_stream()
-        request_type = classify_user_request(text)
-        initial_status_map = {
-            "pc": "🔎 PC 파일을 검색하는 중입니다...",
-            "rag": "📚 내부 문서를 검색하는 중입니다...",
-            "web": "🌐 웹 검색을 진행하는 중입니다...",
-            "error": "🧯 오류 내용을 분석하는 중입니다...",
-            "sql": "🗄 SQL 답변을 준비하는 중입니다...",
-            "regex": "🧩 정규식을 생성하는 중입니다...",
-            "dev": "💻 코드 답변을 준비하는 중입니다...",
-            "folder": "🗂 프로젝트 폴더를 분석하는 중입니다...",
-        }
-        initial_status = initial_status_map.get(request_type)
+        if provider == "gemini":
+            initial_status = "🤖 요청을 분석하는 중입니다..."
+        else:
+            request_type = classify_user_request(text)
+            initial_status_map = {
+                "pc": "🔎 PC 파일을 검색하는 중입니다...",
+                "rag": "📚 내부 문서를 검색하는 중입니다...",
+                "web": "🌐 웹 검색을 진행하는 중입니다...",
+                "error": "🧯 오류 내용을 분석하는 중입니다...",
+                "sql": "🗄 SQL 답변을 준비하는 중입니다...",
+                "regex": "🧩 정규식을 생성하는 중입니다...",
+                "dev": "💻 코드 답변을 준비하는 중입니다...",
+                "folder": "🗂 프로젝트 폴더를 분석하는 중입니다...",
+            }
+            initial_status = initial_status_map.get(request_type, "🤖 답변을 준비하는 중입니다...")
         if initial_status:
             bubble = self._append_temporary_assistant_bubble(initial_status)
             self.stream_state.start_stream(bubble)
@@ -636,10 +638,6 @@ class JarvisMainWindow(QMainWindow):
             self.chat_title_label.setText(title)
             self.save_current_chat()
             self._insert_chat_list_item_at_top(self.chat_session.current_chat_id, title)
-
-        model_data = self.model_selector.currentData()
-        provider = model_data.get("provider", "ollama")
-        model_name = model_data.get("model", OLLAMA_MODEL_NAME)
 
         self.response_worker = ChatResponseWorker(
             list(self.chat_session.messages),
@@ -739,11 +737,20 @@ class JarvisMainWindow(QMainWindow):
 
     def handle_pc_search_results(self, items):
         """Render PC search results as a result bubble."""
-        self._remove_pending_status_bubble()
+        is_worker_running = bool(
+            getattr(self, "response_worker", None) and self.response_worker.isRunning()
+        )
         bubble = FileSearchResultsBubble(items)
-        self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
+        if is_worker_running and self.stream_state.bubble is not None:
+            pending_idx = self.chat_layout.indexOf(self.stream_state.bubble)
+            insert_idx = pending_idx if pending_idx >= 0 else max(0, self.chat_layout.count() - 1)
+            self.chat_layout.insertWidget(insert_idx, bubble)
+        else:
+            self._remove_pending_status_bubble()
+            self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
+            self._restore_input_ready_state()
+
         self.scroll_to_bottom()
-        self._restore_input_ready_state()
         self.chat_session.append_assistant_message(
             f"[🔎 PC 파일 검색 결과 {len(items)}개를 화면에 표시했습니다. 번호로 파일 열기, 삭제, 복사를 진행할 수 있습니다.]"
         )
@@ -839,6 +846,10 @@ class JarvisMainWindow(QMainWindow):
                     self.model_selector.blockSignals(False)
 
         if self.stream_state.bubble:
+            if getattr(self, "response_worker", None):
+                model_label = self._format_worker_model_label()
+                self.stream_state.bubble.set_model_label(model_label)
+                self.stream_state.bubble.setProperty("model_label", model_label)
             self.stream_state.render_to_bubble(response)
             self.stream_state.reset_stream()
             self.chat_session.append_assistant_message(response)

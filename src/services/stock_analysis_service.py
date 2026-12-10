@@ -207,18 +207,67 @@ def _search_ticker_online(query: str, yf) -> tuple[Optional[str], Optional[str]]
     return None, None
 
 
-def _resolve_ticker(query: str, yf=None) -> tuple[Optional[str], Optional[str]]:
-    q_lower = (query or "").lower().replace(" ", "")
+def _find_best_stock_in_segment(segment: str) -> tuple[Optional[str], Optional[str]]:
+    """문장 조각에서 비겹침 최장·최후방 종목명을 매칭합니다."""
+    q_lower = (segment or "").lower().replace(" ", "")
+    if not q_lower:
+        return None, None
+
+    matches: list[tuple[int, int, int, tuple[str, str]]] = []
+    occupied_spans: list[tuple[int, int]] = []
+
     for name in sorted(KOREAN_STOCK_MAP, key=len, reverse=True):
-        if name.replace(" ", "") in q_lower:
-            return KOREAN_STOCK_MAP[name]
+        key = name.replace(" ", "")
+        start = 0
+        while True:
+            idx = q_lower.find(key, start)
+            if idx == -1:
+                break
+            end = idx + len(key)
+            overlaps = any(not (end <= s or idx >= e) for s, e in occupied_spans)
+            if not overlaps:
+                occupied_spans.append((idx, end))
+                matches.append((end, len(key), idx, KOREAN_STOCK_MAP[name]))
+            start = idx + 1
 
     # 단독 '삼성' 토큰(예: '삼성 주가')만 삼성전자로 해석 ('삼성중공업' 등 오매칭 방지)
-    if re.search(r"(?<![가-힣a-zA-Z0-9])삼성(?![가-힣a-zA-Z0-9])", query or ""):
-        return ("005930.KS", "삼성전자")
+    for m in re.finditer(r"(?<![가-힣a-zA-Z0-9])삼성(?![가-힣a-zA-Z0-9])", segment or ""):
+        prefix_len = len((segment or "")[: m.start()].replace(" ", ""))
+        end = prefix_len + 2
+        overlaps = any(not (end <= s or prefix_len >= e) for s, e in occupied_spans)
+        if not overlaps:
+            occupied_spans.append((prefix_len, end))
+            matches.append((end, 2, prefix_len, ("005930.KS", "삼성전자")))
+
+    if not matches:
+        return None, None
+
+    # 문장 뒤쪽(가장 최근 언급)에 나온 종목을 우선 선택
+    matches.sort(key=lambda item: (item[0], item[1]))
+    return matches[-1][3]
+
+
+def _resolve_ticker(query: str, yf=None) -> tuple[Optional[str], Optional[str]]:
+    """정정 표현('말고', '아니야') 및 복수 종목 언급 시 사용자가 의도한 최종 종목을 해석합니다."""
+    text = query or ""
+    correction_match = re.split(r"(?:말고|아니라|아니야|대신)", text)
+    if len(correction_match) > 1:
+        tail = correction_match[-1].strip()
+        if tail:
+            ticker, official_name = _find_best_stock_in_segment(tail)
+            if ticker:
+                return ticker, official_name
+            if yf is not None:
+                online_ticker, online_name = _search_ticker_online(tail, yf)
+                if online_ticker:
+                    return online_ticker, online_name
+
+    ticker, official_name = _find_best_stock_in_segment(text)
+    if ticker:
+        return ticker, official_name
 
     if yf is not None:
-        return _search_ticker_online(query, yf)
+        return _search_ticker_online(text, yf)
     return None, None
 
 

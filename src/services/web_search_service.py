@@ -7,8 +7,12 @@ import html as html_lib
 import re
 import requests
 
+from core.request_routing import should_use_web_search as _route_should_use_web_search
 from core.settings import get_env
-from services.forecast_service import get_tomorrow_forecast_from_open_meteo
+from services.forecast_service import (
+    get_current_weather_from_open_meteo,
+    get_tomorrow_forecast_from_open_meteo,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -31,10 +35,15 @@ def _is_forecast_weather_query(query: str) -> bool:
     return any(k.replace(" ", "") in normalized for k in _FORECAST_KEYWORDS)
 
 
+_WEATHER_CORE_KEYWORDS = [
+    "날씨", "기온", "온도", "강수", "미세먼지", "초미세먼지", "일기예보", "비 와", "눈 와", "우산"
+]
+
+
 def _is_weather_query_text(query: str) -> bool:
-    """'날씨' 단어가 없어도 예보 키워드면 날씨 질의로 취급합니다."""
+    """실제 날씨/기온/대기질 질의인지 판별합니다 ('내일 주가', '주말 영화' 오판 방지)."""
     q = query or ""
-    return any(k in q for k in ["날씨", "기온", "온도"]) or _is_forecast_weather_query(q)
+    return any(k in q for k in _WEATHER_CORE_KEYWORDS)
 
 
 def _extract_weather_location_tokens(query: str) -> list[str]:
@@ -492,18 +501,36 @@ def web_search_with_status(query, max_results=3):
 
     collected_errors.append(f"[0단계 네이버 스크래핑] {naver_error}")
 
-    # '현재 날씨' 질문은 네이버 카드에서 현재값을 못 건지면 다른 검색 소스로 새지 않게 막습니다.
-    # 그렇지 않으면 과거 날짜나 일반 설명을 끌고 와서 '지금 날씨' 질문에 틀린 답을 만들 수 있습니다.
-    # 단, 예보(내일/주간 등) 질문은 네이버 카드 파싱 실패 시 다른 소스를 허용합니다.
+    # '현재 날씨' 질문은 네이버 카드 실패 시 Open-Meteo 현재 날씨로 폴백하고,
+    # 둘 다 실패한 경우에만 일반 검색으로 새지 않게 차단합니다.
     if is_weather_query and not is_forecast_weather:
+        try:
+            cw = get_current_weather_from_open_meteo(query)
+            if cw and cw.temp_c is not None:
+                lines = [
+                    "[NAVER_WEATHER]",
+                    f"url={cw.source_url}",
+                    f"location={cw.location_name}",
+                    f"temp={cw.temp_c}°C",
+                ]
+                if cw.weather_summary:
+                    lines.append(f"weather={cw.weather_summary}")
+                if cw.feels_like_c is not None:
+                    lines.append(f"feels_like={cw.feels_like_c}°C")
+                if cw.humidity is not None:
+                    lines.append(f"humidity={cw.humidity}%")
+                if cw.wind_kmh is not None:
+                    lines.append(f"wind={cw.wind_kmh} km/h")
+                return {"content": "\n".join(lines), "provider": "open_meteo_current", "errors": []}
+        except Exception as error:
+            collected_errors.append(f"[현재날씨 Open-Meteo] {error}")
         return {"content": None, "provider": None, "errors": collected_errors}
 
-    fresh_keywords = ["주가", "주식", "환율", "현재", "오늘", "내일", "지금", "시세", "뉴스", "최신", "날짜"]
-    enriched_query = query
-    if any(k in query for k in fresh_keywords):
-        now_str = datetime.datetime.now().strftime("%Y년 %m월 %d일")
-        clean_query = re.sub(r"지금|현재|오늘", "", query).strip()
-        enriched_query = f"{clean_query} {now_str}".strip()
+    clean_query = re.sub(r"지금|현재|오늘", "", query).strip() or query
+    enriched_query = clean_query
+    if any(k in query for k in ["뉴스", "최신"]):
+        now_month = datetime.datetime.now().strftime("%Y년 %m월")
+        enriched_query = f"{clean_query} {now_month}".strip()
 
     kr_domains = ["naver.com", "weather.go.kr", "kma.go.kr", "daum.net", "chosun.com", "mk.co.kr", "hankyung.com", "yna.co.kr"]
     tavily_result_kr, error_kr = search_tavily(enriched_query, max_results, kr_domains)
@@ -530,18 +557,4 @@ def web_search(query, max_results=3):
 
 def should_use_web_search(text):
     """입력이 최신 정보가 필요한 검색성 질문인지 판단합니다."""
-    normalized = text.strip()
-    if len(normalized) < 5:
-        return False
-
-    no_search_exact = {"헤이", "hi", "hello", "안녕", "응", "그래", "네", "아니", "맞아", "고마워", "좋네"}
-    no_search_starts = ["안녕", "고마워", "감사", "수고", "좋아", "오케", "그리고", "대박", "응", "네"]
-    if normalized.lower() in no_search_exact or any(normalized.startswith(keyword) for keyword in no_search_starts):
-        return False
-
-    search_keywords = [
-        "주가", "주식", "환율", "뉴스", "최신", "오늘", "현재", "지금",
-        "요약", "최근", "얼마야", "얼마예요", "얼마지", "얼마",
-        "날씨", "기온", "결과", "정보", "검색해줘", "찾아줘",
-    ]
-    return any(keyword in normalized for keyword in search_keywords)
+    return _route_should_use_web_search(text)

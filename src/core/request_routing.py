@@ -113,21 +113,20 @@ SEARCH_INTENT_PATTERNS = [
 SQL_KEYWORDS = [
     "sql",
     "쿼리",
-    "select",
-    "insert",
-    "update",
-    "delete",
     "oracle",
-    "테이블",
-    "조인",
-    "join",
-    "where",
+    "오라클",
     "프로시저",
-    "function",
     "트리거",
-    "인덱스",
+    "조인",
     "뷰 만들기",
     "view 만들기",
+    "pl/sql",
+    "mybatis",
+]
+
+SQL_PATTERNS = [
+    r"\b(select|insert\s+into|update\s+\w+\s+set|delete\s+from|create\s+table|alter\s+table|drop\s+table)\b",
+    r"(테이블|인덱스).*(생성|설계|조인|조회|쿼리|튜닝|최적화)",
 ]
 
 # ---------------------------------------------------------------------------
@@ -168,9 +167,10 @@ DEV_KEYWORDS = [
     "jsp",
     "jquery",
     "javascript",
+    "python",
+    "파이썬",
     "자바",
     "스프링",
-    "만들어줘",
     "메서드 만들어줘",
     "함수 만들어줘",
     "코드 짜줘",
@@ -179,11 +179,11 @@ DEV_KEYWORDS = [
     "전자정부",
     "mybatis",
     "mapper",
-    "service",
-    "controller",
     "html 만들어줘",
     "css 만들어줘",
     "ajax",
+    "리팩토링",
+    "클래스 만들어줘",
 ]
 
 
@@ -210,6 +210,26 @@ def _needs_web_search(text: str) -> bool:
 # ---------------------------------------------------------------------------
 # 공개 함수
 # ---------------------------------------------------------------------------
+
+def _is_pc_file_search_query(text: str) -> bool:
+    """PC/컴퓨터 내 로컬 파일 검색 의도인지 정확히 판별합니다."""
+    lowered = text.lower()
+    has_pc_ref = bool(
+        re.search(r"(?<![a-z0-9])(pc|컴퓨터)(?![a-z0-9]|방)", lowered)
+        or any(k in lowered for k in ["내 pc", "제 pc", "내 컴퓨터", "제 컴퓨터"])
+    )
+    if not has_pc_ref:
+        return False
+    file_intents = ["찾아", "검색", "어디", "파일", "문서", "폴더", "있어", "있나", "열어", "목록"]
+    return any(intent in lowered for intent in file_intents)
+
+
+def _is_sql_query(text_lower: str) -> bool:
+    """Oracle SQL / RDBMS 쿼리 작성 요청인지 판별합니다."""
+    if any(keyword in text_lower for keyword in SQL_KEYWORDS):
+        return True
+    return any(re.search(pattern, text_lower) for pattern in SQL_PATTERNS)
+
 
 def looks_like_error_report(text: str) -> bool:
     """입력이 스택트레이스나 SQL 오류처럼 보이는지 판별합니다."""
@@ -287,8 +307,8 @@ def classify_user_request(question: str) -> str:
     normalized = question.strip()
     normalized_lower = normalized.lower()
 
-    # 1. PC 파일 검색 — "내 PC에서 ~", "컴퓨터에서 ~"
-    if any(keyword in normalized_lower for keyword in ["pc", "컴퓨터", "pc에서", "컴퓨터에서"]):
+    # 1. PC 파일 검색 — "내 PC에서 ~", "컴퓨터에서 ~ 파일 찾아줘"
+    if _is_pc_file_search_query(normalized):
         return "pc"
 
     # 2. 사내 문서(RAG) — WEB 키워드와 겹치는 단어("연차" 등)가 있어 먼저 확인
@@ -308,7 +328,7 @@ def classify_user_request(question: str) -> str:
         return "error"
 
     # 6. SQL/Oracle 쿼리 작성
-    if any(keyword in normalized_lower for keyword in SQL_KEYWORDS):
+    if _is_sql_query(normalized_lower):
         return "sql"
 
     # 7. 정규식 패턴 생성

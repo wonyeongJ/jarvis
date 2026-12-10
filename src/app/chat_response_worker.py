@@ -18,6 +18,7 @@ from core.settings import (
     get_ollama_think_enabled,
 )
 from core.request_routing import classify_user_request, summarize_project_folder
+from services.file_action_service import read_local_file_text
 from services.search_facade import (
     is_everything_available,
     resolve_file_selection_command,
@@ -34,9 +35,92 @@ from services.stock_analysis_service import (
 )
 
 
-MAX_HISTORY_MESSAGES = 6
-MAX_RAG_CONTEXT_CHARS = 1800
-MAX_SEARCH_RESULT_CHARS = 2200
+MAX_HISTORY_MESSAGES = 10
+MAX_PRIOR_ASSISTANT_CHARS = 1500
+MAX_RAG_CONTEXT_CHARS = 3000
+MAX_SEARCH_RESULT_CHARS = 3200
+MAX_TOOL_STEPS = 4
+
+GEMINI_TOOL_DECLARATIONS = [
+    {
+        "name": "get_stock_quote",
+        "description": "국내외 주식 및 지수(코스피/코스닥 등)의 최신 종가와 등락률을 yfinance에서 실시간 조회합니다. 가격/시세 질문에 사용하세요.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "조회할 종목명 또는 질의 (예: '삼성중공업 주가', 'NVDA')"}
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_stock_technical_analysis",
+        "description": "종목의 기술적 지표(현재가, RSI14, MACD, 볼린저밴드, 이동평균 MA5/20/60, 거래량 비율)를 yfinance로 계산해 반환합니다. 주식 분석/예측/전략 질문에 사용하세요.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "분석할 정확한 종목명 (예: '삼성중공업', 'SK하이닉스', '애플')"}
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_weather",
+        "description": "특정 지역의 현재 날씨 또는 내일 일기예보를 조회합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "location": {"type": "STRING", "description": "조회할 지역명 (예: '서울', '세종 고운동', '부산')"},
+                "is_forecast": {"type": "BOOLEAN", "description": "내일/모레 예보이면 true, 현재 날씨면 false"},
+            },
+            "required": ["location"],
+        },
+    },
+    {
+        "name": "search_web",
+        "description": "최신 뉴스, 환율, 시사, 금값 등 실시간 웹 검색이 필요한 정보를 검색합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "검색할 키워드 (예: '금 1돈 시세', '환율')"}
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "search_company_docs",
+        "description": "사내 규정, 연차, 복지, 법인카드, 경조사 등 내부 문서(RAG 벡터DB)를 검색합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "사내 문서 검색 질의"}
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "search_pc_files",
+        "description": "사용자 PC에 저장된 파일이나 폴더를 Everything 엔진으로 검색합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "keyword": {"type": "STRING", "description": "찾을 파일명 또는 확장자 키워드 (예: '회의록', 'CPU-Z', 'ext:pdf')"}
+            },
+            "required": ["keyword"],
+        },
+    },
+    {
+        "name": "read_local_file",
+        "description": "search_pc_files로 찾은 로컬 파일의 실제 텍스트/문서 내용을 읽어 요약하거나 분석할 때 사용합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "file_path": {"type": "STRING", "description": "읽을 파일의 전체 절대 경로"}
+            },
+            "required": ["file_path"],
+        },
+    },
+]
 
 
 class ChatResponseWorker(QThread):
@@ -57,6 +141,7 @@ class ChatResponseWorker(QThread):
         self.model_name = model_name
         self.system_prompt = system_prompt
         self.regex_mode = False
+        self._collected_pc_items = []
 
     def run(self):
         """최근 사용자 요청을 분류하고 필요한 문맥을 붙여 응답을 생성합니다."""
@@ -66,24 +151,9 @@ class ChatResponseWorker(QThread):
         )
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         request_type = classify_user_request(last_user_message)
+        self._collected_pc_items = []
 
-        # 검색 대상이면 검색어를 정제하여 문맥을 반영합니다. (날씨 등 후속 질문 처리용)
-        refined_query = self._refine_search_query(last_user_message)
-        # '내일/예보' 같은 시간 정보는 refine 과정에서 누락되면 결과가 현재값으로 왜곡됩니다.
-        # 따라서 원문 기준으로 예보 요청 여부를 판단하고, refine 결과에도 해당 키워드를 보존합니다.
-        is_forecast_weather = self._is_forecast_weather_query(last_user_message) and self._is_weather_query(refined_query)
-        if is_forecast_weather and not self._is_forecast_weather_query(refined_query):
-            refined_query = f"{refined_query} 내일".strip()
-        # 지역(세종 등)이 refine 과정에서 누락/변조되면 다른 지역(예: 서울)로 새는 문제가 발생할 수 있습니다.
-        # 원문에서 잡은 지역 힌트를 refined_query에 강제로 포함합니다.
-        location_hint = self._extract_weather_location_hint(last_user_message)
-        if location_hint and self._is_weather_query(last_user_message):
-            hint_tokens = [t for t in location_hint.split() if t]
-            has_all_hint_tokens = all(t in refined_query for t in hint_tokens) if hint_tokens else False
-            if (location_hint not in refined_query) and (not has_all_hint_tokens):
-                refined_query = f"{location_hint} {refined_query}".strip()
-        refined_query = self._normalize_weather_query(refined_query)
-
+        # 번호 후속 파일 명령(열기/삭제/복사)은 모델과 무관하게 즉시 처리
         file_command_result = resolve_file_selection_command(last_user_message)
         if file_command_result:
             if file_command_result.startswith("__DELETE_CONFIRM__"):
@@ -94,29 +164,60 @@ class ChatResponseWorker(QThread):
                 self.finished.emit(file_command_result)
             return
 
+        # Gemini 모드에서는 Tool Calling 기반 하이브리드 에이전트 루프로 처리
+        if self.provider == "gemini":
+            self.regex_mode = (request_type == "regex")
+            if self._run_gemini_agent_loop(last_user_message, now_str):
+                return
+
+        # 검색이 필요한 요청일 때만 검색어를 정제해 불필요한 LLM 호출 방지
+        needs_query_refine = (
+            request_type == "web"
+            or should_use_web_search(last_user_message)
+            or is_stock_analysis_query(last_user_message)
+            or is_stock_price_query(last_user_message)
+        )
+        refined_query = self._refine_search_query(last_user_message) if needs_query_refine else last_user_message
+        is_forecast_weather = self._is_forecast_weather_query(last_user_message) and self._is_weather_query(refined_query)
+        if is_forecast_weather and not self._is_forecast_weather_query(refined_query):
+            refined_query = f"{refined_query} 내일".strip()
+        location_hint = self._extract_weather_location_hint(last_user_message)
+        if location_hint and self._is_weather_query(last_user_message):
+            hint_tokens = [t for t in location_hint.split() if t]
+            has_all_hint_tokens = all(t in refined_query for t in hint_tokens) if hint_tokens else False
+            if (location_hint not in refined_query) and (not has_all_hint_tokens):
+                refined_query = f"{location_hint} {refined_query}".strip()
+        refined_query = self._normalize_weather_query(refined_query)
+
         document_context = None
         search_result = None
+        rag_missing_note = False
 
-        # 주가 조회 요청은 yfinance 값으로 직접 응답 (LLM 재해석 방지)
+        # 주가 조회 요청은 yfinance 값으로 직접 응답 (미인식 시 웹 검색 폴백)
         if is_stock_price_query(refined_query) and not is_stock_analysis_query(refined_query):
             self.search_status.emit("📈 주가 데이터를 조회하는 중입니다...")
             quote_text, quote_error = run_stock_quote(refined_query)
             if quote_text:
                 self.finished.emit(quote_text)
                 return
-            if quote_error:
+            if quote_error and self._is_stock_dependency_error(quote_error):
                 self.finished.emit(quote_error)
                 return
+            if quote_error:
+                self.search_status.emit("🌐 주가 웹 검색으로 전환합니다...")
+                handled, search_result = self._run_web_search_with_direct_answer(refined_query, last_user_message)
+                if handled:
+                    return
 
         # ★ 기술적 분석 요청은 request_type에 무관하게 최우선으로 처리
-        if is_stock_analysis_query(refined_query):
+        if not search_result and is_stock_analysis_query(refined_query):
             handled, search_result, request_type = self._handle_stock_or_web_fallback(
                 refined_query, last_user_message, request_type, warn_on_stock_fallback=False
             )
             if handled:
                 return
 
-        if request_type == "pc":
+        if not search_result and request_type == "pc":
             self.search_status.emit("🔎 PC 파일을 검색하는 중입니다...")
             noise_pattern = r"(\s*내\s*pc\s*에서|\s*제\s*pc\s*에서|\s*내\s*컴퓨터\s*에서|\s*제\s*컴퓨터\s*에서|\s*내\s*pc|\s*제\s*pc|\s*내\s*컴퓨터|\s*제\s*컴퓨터|찾아줘|검색해줘|어디\s*있어|있나|있어|파일|문서)"
             keyword = re.sub(noise_pattern, "", last_user_message, flags=re.IGNORECASE).strip()
@@ -140,16 +241,21 @@ class ChatResponseWorker(QThread):
             self.pc_result.emit(items)
             return
 
-        if request_type == "rag":
+        if not search_result and request_type == "rag":
             self.search_status.emit("📚 내부 문서를 검색하는 중입니다...")
             document_context = search_documents(last_user_message, top_k=3)
             if not document_context:
-                self.finished.emit(
-                    "현재 내부 문서 기준으로는 질문과 정확히 맞는 내용을 찾지 못했습니다. "
-                    "관련 규정이 있다면 documents 폴더에 문서가 들어 있는지 확인해 주세요."
+                explicit_internal = any(
+                    k in last_user_message for k in ["사내", "회사 규정", "인사 규정", "내부 문서"]
                 )
-                return
-        elif request_type == "web":
+                if explicit_internal:
+                    self.finished.emit(
+                        "현재 내부 문서 기준으로는 질문과 정확히 맞는 내용을 찾지 못했습니다. "
+                        "관련 규정이 있다면 documents 폴더에 문서가 들어 있는지 확인해 주세요."
+                    )
+                    return
+                rag_missing_note = True
+        elif not search_result and request_type == "web":
             # ★ 기술적 분석 요청이면 yfinance 분석을 먼저 시도
             if is_stock_analysis_query(refined_query):
                 handled, search_result, request_type = self._handle_stock_or_web_fallback(
@@ -162,21 +268,21 @@ class ChatResponseWorker(QThread):
                 handled, search_result = self._run_web_search_with_direct_answer(refined_query, last_user_message)
                 if handled:
                     return
-        elif request_type == "error":
+        elif not search_result and request_type == "error":
             self.search_status.emit("🧯 오류 내용을 분석하는 중입니다...")
-        elif request_type == "sql":
+        elif not search_result and request_type == "sql":
             self.search_status.emit("🗄 SQL 답변을 준비하는 중입니다...")
-        elif request_type == "regex":
+        elif not search_result and request_type == "regex":
             self.search_status.emit("🧩 정규식을 생성하는 중입니다...")
             self.regex_mode = True
-        elif request_type == "dev":
+        elif not search_result and request_type == "dev":
             self.search_status.emit("💻 코드 답변을 준비하는 중입니다...")
-        elif request_type == "folder":
+        elif not search_result and request_type == "folder":
             path_match = re.search(r"[A-Za-z]:\\[^\s]+|/[^\s]+", last_user_message)
             self.search_status.emit("🗂 프로젝트 폴더를 분석하는 중입니다...")
             if path_match:
                 search_result = summarize_project_folder(path_match.group(0))
-        elif should_use_web_search(refined_query):
+        elif not search_result and should_use_web_search(refined_query):
             # ★ 기술적 분석 요청이면 yfinance 분석을 먼저 시도
             if is_stock_analysis_query(refined_query):
                 handled, search_result, request_type = self._handle_stock_or_web_fallback(
@@ -190,93 +296,15 @@ class ChatResponseWorker(QThread):
                 if handled:
                     return
 
-        messages = self._build_messages(last_user_message, now_str, request_type, document_context, search_result)
+        messages = self._build_messages(
+            last_user_message,
+            now_str,
+            request_type,
+            document_context,
+            search_result,
+            rag_missing_note=rag_missing_note,
+        )
         full_response = ""
-
-        if self.provider == "gemini":
-            api_key = get_gemini_api_key()
-            if not api_key:
-                self.finished.emit("Jarvis 오류: Gemini API 키가 설정되지 않았습니다. .env 파일을 확인해 주세요.")
-                return
-
-            gemini_contents = []
-            system_instruction_text = None
-            for msg in messages:
-                role = msg["role"]
-                content = msg["content"]
-                if role == "system":
-                    system_instruction_text = content
-                else:
-                    gemini_role = "user" if role == "user" else "model"
-                    gemini_contents.append({
-                        "role": gemini_role,
-                        "parts": [{"text": content}]
-                    })
-
-            payload = {
-                "contents": gemini_contents,
-                "generationConfig": {
-                    "temperature": 0.7
-                }
-            }
-            # 일반 대화·간단한 질문만 thinking을 비활성화해 응답 속도를 높입니다.
-            # 오류 분석·코드·SQL·정규식·웹 검색·주식 분석 등 복잡한 작업은 thinking을 유지합니다.
-            _is_simple_task = (
-                request_type is None
-                and not self.regex_mode
-                and not is_stock_analysis_query(last_user_message)
-                and not self._is_weather_query(last_user_message)
-            )
-            if _is_simple_task:
-                payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
-                payload["generationConfig"]["maxOutputTokens"] = 500
-
-            if system_instruction_text:
-                payload["systemInstruction"] = {
-                    "parts": [{"text": system_instruction_text}]
-                }
-
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:streamGenerateContent?alt=sse&key={api_key}"
-            try:
-                response = requests.post(url, json=payload, timeout=180, stream=True)
-                response.raise_for_status()
-                for line in response.iter_lines():
-                    if not line:
-                        continue
-                    line_str = line.decode("utf-8", errors="ignore").strip()
-                    if line_str.startswith("data:"):
-                        data_json = line_str[5:].strip()
-                        if data_json == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_json)
-                            token = chunk.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                            full_response += token
-                            self.streaming.emit(token)
-                        except Exception:
-                            pass
-            except Exception as error:
-                error_str = str(error)
-                error_desc = "연결 오류 발생"
-                if "429" in error_str or "Too Many Requests" in error_str:
-                    error_desc = "호출 한도 초과(429)"
-                elif "503" in error_str or "Service Unavailable" in error_str:
-                    error_desc = "서버 점검/응답 없음(503)"
-                elif "400" in error_str:
-                    error_desc = "잘못된 요청(400)"
-                elif "401" in error_str or "403" in error_str:
-                    error_desc = "인증 실패/권한 없음(401/403)"
-                elif "timeout" in error_str.lower() or "read timeout" in error_str.lower():
-                    error_desc = "응답 시간 초과(Timeout)"
-                else:
-                    # 기타 오류는 문자열 일부 노출
-                    error_desc = f"오류 발생({error_str[:30]}...)"
-                
-                from core.settings import get_ollama_model_name
-                self.streaming.emit(f"\n\n⚠️ Gemini API {error_desc} - 로컬 모델(Ollama)로 자동 전환합니다...\n\n")
-                self.provider = "ollama"
-                self.model_name = get_ollama_model_name()
-                full_response = ""
 
         if self.provider == "ollama":
             payload = self._build_ollama_payload(messages, stream=True)
@@ -342,6 +370,181 @@ class ChatResponseWorker(QThread):
             self.finished.emit(final_text)
         else:
             self.finished.emit("응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
+
+    def _describe_gemini_error(self, error: Exception) -> str:
+        """Gemini API 예외 메시지를 사용자 친화적 설명으로 변환합니다."""
+        error_str = str(error)
+        if "429" in error_str or "Too Many Requests" in error_str:
+            return "호출 한도 초과(429)"
+        if "503" in error_str or "Service Unavailable" in error_str:
+            return "서버 점검/응답 없음(503)"
+        if "400" in error_str:
+            return "잘못된 요청(400)"
+        if "401" in error_str or "403" in error_str:
+            return "인증 실패/권한 없음(401/403)"
+        if "timeout" in error_str.lower():
+            return "응답 시간 초과(Timeout)"
+        return f"오류 발생({error_str[:40]})"
+
+    def _execute_gemini_tool(self, name: str, args: dict) -> str:
+        """Gemini Function Calling 요청 도구를 실행하고 문자열 결과를 반환합니다."""
+        args = args or {}
+        if name == "get_stock_quote":
+            query = str(args.get("query", "")).strip()
+            self.search_status.emit(f"📈 '{query}' 주가를 조회하는 중입니다...")
+            quote_text, quote_error = run_stock_quote(query)
+            if quote_text:
+                return quote_text
+            if quote_error and self._is_stock_dependency_error(quote_error):
+                return f"ERROR: {quote_error}"
+            web_res = web_search_with_status(f"{query} 주가")
+            return web_res.get("content") or f"NOT_FOUND: {quote_error or '주가 데이터를 찾지 못했습니다.'}"
+
+        if name == "get_stock_technical_analysis":
+            query = str(args.get("query", "")).strip()
+            self.search_status.emit(f"📈 '{query}' 기술적 지표를 분석하는 중입니다...")
+            analysis_text, analysis_error = run_technical_analysis(query)
+            if analysis_text:
+                return analysis_text
+            if analysis_error and self._is_stock_dependency_error(analysis_error):
+                return f"ERROR: {analysis_error}"
+            web_res = web_search_with_status(f"{query} 주가")
+            return web_res.get("content") or f"NOT_FOUND: {analysis_error or '종목 기술적 데이터를 찾지 못했습니다.'}"
+
+        if name == "get_weather":
+            location = str(args.get("location", "서울")).strip() or "서울"
+            is_forecast = bool(args.get("is_forecast", False))
+            weather_query = f"{location} {'내일 ' if is_forecast else ''}날씨".strip()
+            self.search_status.emit(f"🌤 '{location}' 날씨를 확인하는 중입니다...")
+            res = web_search_with_status(weather_query)
+            return res.get("content") or f"NOT_FOUND: '{location}' 날씨 정보를 찾지 못했습니다."
+
+        if name == "search_web":
+            query = str(args.get("query", "")).strip()
+            self.search_status.emit(f"🌐 '{query}' 웹 검색 중입니다...")
+            res = web_search_with_status(query)
+            if res.get("content"):
+                return self._truncate_text(res["content"], MAX_SEARCH_RESULT_CHARS)
+            errors = res.get("errors") or ["검색 결과 없음"]
+            return "NOT_FOUND: " + " | ".join(errors)
+
+        if name == "search_company_docs":
+            query = str(args.get("query", "")).strip()
+            self.search_status.emit(f"📚 사내 문서에서 '{query}' 검색 중입니다...")
+            doc_ctx = search_documents(query, top_k=4)
+            if doc_ctx:
+                return self._truncate_text(doc_ctx, MAX_RAG_CONTEXT_CHARS)
+            return "NOT_FOUND: 사내 문서 DB(documents)에서 일치하는 내용을 찾지 못했습니다."
+
+        if name == "search_pc_files":
+            keyword = str(args.get("keyword", "")).strip()
+            self.search_status.emit(f"🔎 PC에서 '{keyword}' 파일을 검색하는 중입니다...")
+            if not keyword:
+                return "ERROR: 검색할 키워드가 비어 있습니다."
+            if not is_everything_available():
+                return "UNAVAILABLE: Everything PC 파일 검색이 아직 인덱싱 중이거나 비활성 상태입니다."
+            items = search_local_files(keyword)
+            if items == "__TIMEOUT__":
+                return "TIMEOUT: Everything 검색 시간이 초과되었습니다."
+            if items is None:
+                return "UNAVAILABLE: 로컬 파일 검색 서비스에 연결할 수 없습니다."
+            if not items:
+                return f"NOT_FOUND: '{keyword}' 검색 결과가 없습니다."
+            self._collected_pc_items = items
+            lines = [f"{idx}. {name_part} | {full_path}" for idx, (_icon, name_part, _folder, full_path) in enumerate(items[:12], start=1)]
+            return f"FOUND {len(items)} files:\n" + "\n".join(lines)
+
+        if name == "read_local_file":
+            file_path = str(args.get("file_path", "")).strip()
+            self.search_status.emit("📄 파일 내용을 읽는 중입니다...")
+            content, err = read_local_file_text(file_path, max_chars=5000)
+            if err:
+                return f"ERROR: {err}"
+            return content if content else "(파일 내용이 비어 있습니다)"
+
+        return f"ERROR: 알 수 없는 도구입니다 ({name})."
+
+    def _run_gemini_agent_loop(self, last_user_message: str, now_str: str) -> bool:
+        """Gemini Native Function Calling 에이전트 루프를 실행합니다.
+
+        성공 시 시그널로 응답을 마치고 True를 반환합니다.
+        API 장애로 Ollama 폴백이 필요하면 False를 반환합니다.
+        """
+        api_key = get_gemini_api_key()
+        if not api_key:
+            self.finished.emit("Jarvis 오류: Gemini API 키가 설정되지 않았습니다. .env 파일을 확인해 주세요.")
+            return True
+
+        gemini_contents = []
+        for msg in self._get_recent_history_messages():
+            gemini_role = "user" if msg["role"] == "user" else "model"
+            gemini_contents.append({"role": gemini_role, "parts": [{"text": msg["content"]}]})
+
+        gemini_contents.append({
+            "role": "user",
+            "parts": [{"text": f"[현재 시각: {now_str}]\n{last_user_message}"}],
+        })
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent?key={api_key}"
+
+        try:
+            for step in range(MAX_TOOL_STEPS + 1):
+                payload = {
+                    "contents": gemini_contents,
+                    "systemInstruction": {"parts": [{"text": self.system_prompt}]},
+                    "generationConfig": {"temperature": 0.4},
+                }
+                if step < MAX_TOOL_STEPS:
+                    payload["tools"] = [{"functionDeclarations": GEMINI_TOOL_DECLARATIONS}]
+
+                response = requests.post(url, json=payload, timeout=120)
+                response.raise_for_status()
+                body = response.json()
+                candidates = body.get("candidates") or []
+                if not candidates:
+                    break
+
+                content_obj = candidates[0].get("content") or {}
+                parts = content_obj.get("parts") or []
+                function_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+
+                if function_calls and step < MAX_TOOL_STEPS:
+                    gemini_contents.append(content_obj)
+                    response_parts = []
+                    for fc in function_calls:
+                        tool_name = fc.get("name", "")
+                        tool_args = fc.get("args") or {}
+                        tool_result = self._execute_gemini_tool(tool_name, tool_args)
+                        response_parts.append({
+                            "functionResponse": {
+                                "name": tool_name,
+                                "response": {"result": tool_result},
+                            }
+                        })
+                    gemini_contents.append({"role": "user", "parts": response_parts})
+                    continue
+
+                text_parts = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+                final_text = "".join(text_parts).strip()
+
+                if self._collected_pc_items:
+                    self.pc_result.emit(self._collected_pc_items)
+
+                self.finished.emit(final_text or "응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
+                return True
+
+            self.finished.emit("응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
+            return True
+
+        except Exception as error:
+            from core.settings import get_ollama_model_name
+
+            error_desc = self._describe_gemini_error(error)
+            self.streaming.emit(f"\n\n⚠️ Gemini API {error_desc} - 로컬 모델(Ollama)로 자동 전환합니다...\n\n")
+            self.provider = "ollama"
+            self.model_name = get_ollama_model_name()
+            self._collected_pc_items = []
+            return False
 
     def _build_ollama_payload(self, messages, stream=True, think=None):
         """Ollama /api/chat 요청 payload를 생성합니다."""
@@ -636,9 +839,26 @@ class ChatResponseWorker(QThread):
             return normalized
         return normalized[:limit].rstrip() + "\n...(중략)"
 
-    def _build_messages(self, last_user_message, now_str, request_type, document_context, search_result):
-        """현재 요청 유형에 맞는 Ollama 메시지 payload 를 구성합니다."""
+    def _get_recent_history_messages(self):
+        """현재 마지막 사용자 메시지를 제외한 최근 대화 이력을 반환합니다."""
+        if len(self.history) <= 1:
+            return []
+        prior_messages = self.history[:-1][-MAX_HISTORY_MESSAGES:]
+        formatted = []
+        for msg in prior_messages:
+            role = "user" if msg["role"] == "user" else "assistant"
+            text = (msg.get("text") or "").strip()
+            if not text:
+                continue
+            if role == "assistant" and len(text) > MAX_PRIOR_ASSISTANT_CHARS:
+                text = text[:MAX_PRIOR_ASSISTANT_CHARS].rstrip() + "\n...(이하 생략)"
+            formatted.append({"role": role, "content": text})
+        return formatted
+
+    def _build_messages(self, last_user_message, now_str, request_type, document_context, search_result, rag_missing_note=False):
+        """현재 요청 유형에 맞는 메시지 payload 를 구성합니다 (모든 유형에서 이전 대화 문맥 유지)."""
         messages = [{"role": "system", "content": self.system_prompt}]
+        messages.extend(self._get_recent_history_messages())
 
         if document_context:
             compact_document_context = self._truncate_text(document_context, MAX_RAG_CONTEXT_CHARS)
@@ -753,7 +973,6 @@ class ChatResponseWorker(QThread):
             )
             return messages
 
-
         if request_type == "folder" and search_result:
             compact_search_result = self._truncate_text(search_result, MAX_SEARCH_RESULT_CHARS)
             messages.append(
@@ -803,23 +1022,17 @@ class ChatResponseWorker(QThread):
             )
             return messages
 
-        is_simple_message = len(last_user_message.strip()) < 10
-        history_to_send = [] if is_simple_message else self.history[-MAX_HISTORY_MESSAGES:]
-        for index, message in enumerate(history_to_send):
-            role = "user" if message["role"] == "user" else "assistant"
-            content = message["text"]
-            if role == "user" and index == len(history_to_send) - 1:
-                content = f"[현재 시각: {now_str}]\n{content}\n\n(반드시 한국어로만 답변해 주세요)"
-            messages.append({"role": role, "content": content})
-
-        if is_simple_message:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": f"[현재 시각: {now_str}]\n{last_user_message}\n\n(반드시 한국어로만 답변해 주세요)",
-                }
-            )
-
+        extra_note = (
+            "\n\n(참고: 사내 문서 DB에서 일치하는 문서를 찾지 못했으므로 일반 지식으로 안내하되, 회사 규정은 다를 수 있음을 짧게 덧붙여 주세요.)"
+            if rag_missing_note
+            else ""
+        )
+        messages.append(
+            {
+                "role": "user",
+                "content": f"[현재 시각: {now_str}]\n{last_user_message}{extra_note}\n\n(반드시 한국어로만 답변해 주세요)",
+            }
+        )
         return messages
 
     def _refine_search_query(self, query):

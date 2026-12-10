@@ -18,6 +18,17 @@ class ForecastResult:
     source_url: str
 
 
+@dataclass(frozen=True)
+class CurrentWeatherResult:
+    location_name: str
+    temp_c: float | None
+    feels_like_c: float | None
+    humidity: int | None
+    wind_kmh: float | None
+    weather_summary: str | None
+    source_url: str
+
+
 def _extract_location_hint(text: str) -> str | None:
     if not text:
         return None
@@ -66,18 +77,11 @@ def _wmo_code_to_ko_summary(code: int | None) -> str | None:
     return None
 
 
-def get_tomorrow_forecast_from_open_meteo(user_text: str, tz: str = "Asia/Seoul", timeout_s: int = 8) -> ForecastResult | None:
-    """키 없이 사용 가능한 Open-Meteo로 '내일' 일간 예보를 가져옵니다.
-
-    - Geocoding API로 위치를 찾고
-    - Forecast API의 daily(tmin/tmax/precip_prob/weather_code)로 내일 값을 반환합니다.
-    """
-    location_hint = _extract_location_hint(user_text) or user_text.strip()
+def _geocode_location(location_hint: str, timeout_s: int = 8) -> tuple[float, float, str] | None:
+    """지역명 힌트로 Open-Meteo Geocoding 좌표와 정규화된 지명을 반환합니다."""
     if not location_hint:
         return None
 
-    # Open-Meteo geocoding can be spotty for some Korean place names in Hangul,
-    # especially 읍/면/동 단위. Provide a few high-signal fallback candidates.
     kr_fallback_names = {
         "서울": "Seoul",
         "부산": "Busan",
@@ -94,19 +98,15 @@ def get_tomorrow_forecast_from_open_meteo(user_text: str, tz: str = "Asia/Seoul"
     tokens = normalized_hint.split(" ")
     if normalized_hint in kr_fallback_names:
         geo_name_candidates.append(kr_fallback_names[normalized_hint])
-    # If query includes sublocality like "세종 고운동", also try the broader parent token(s).
     if len(tokens) >= 2:
         geo_name_candidates.append(tokens[0])
         geo_name_candidates.append(" ".join(tokens[:2]))
-    # 읍/면/동/구 등 말단 행정단위는 제거한 후보도 시도
     if tokens:
         last = tokens[-1]
         if re.search(r"(동|읍|면|구)$", last):
             geo_name_candidates.append(" ".join(tokens[:-1]).strip())
-    # Try English mapping for first token (e.g., "세종 고운동" -> "Sejong")
     if tokens and tokens[0] in kr_fallback_names:
         geo_name_candidates.append(kr_fallback_names[tokens[0]])
-    # Also try adding country qualifier
     geo_name_candidates.append(f"{location_hint} South Korea")
     if len(tokens) >= 1:
         geo_name_candidates.append(f"{tokens[0]} South Korea")
@@ -129,7 +129,6 @@ def get_tomorrow_forecast_from_open_meteo(user_text: str, tz: str = "Asia/Seoul"
     if not results:
         return None
 
-    # Pick first; optionally could prefer KR results
     pick = None
     for r in results:
         if (r.get("country_code") or "").upper() == "KR":
@@ -149,6 +148,58 @@ def get_tomorrow_forecast_from_open_meteo(user_text: str, tz: str = "Asia/Seoul"
         location_name = f"{admin1} {location_name}"
     if country and country != "South Korea":
         location_name = f"{location_name} ({country})"
+
+    return float(lat), float(lon), location_name
+
+
+def get_current_weather_from_open_meteo(
+    user_text: str, tz: str = "Asia/Seoul", timeout_s: int = 8
+) -> CurrentWeatherResult | None:
+    """네이버 현재 날씨 스크래핑 실패 시 Open-Meteo 현재 날씨를 조회합니다."""
+    location_hint = _extract_location_hint(user_text) or user_text.strip()
+    geo_result = _geocode_location(location_hint, timeout_s=timeout_s)
+    if not geo_result:
+        return None
+
+    lat, lon, location_name = geo_result
+    forecast_url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "timezone": tz,
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
+    }
+    resp = requests.get(forecast_url, params=params, timeout=timeout_s)
+    resp.raise_for_status()
+    current = (resp.json() or {}).get("current") or {}
+    if not current or current.get("temperature_2m") is None:
+        return None
+
+    wcode = current.get("weather_code")
+    summary = _wmo_code_to_ko_summary(wcode if isinstance(wcode, int) else None)
+    return CurrentWeatherResult(
+        location_name=location_name,
+        temp_c=float(current["temperature_2m"]),
+        feels_like_c=float(current["apparent_temperature"]) if current.get("apparent_temperature") is not None else None,
+        humidity=int(current["relative_humidity_2m"]) if current.get("relative_humidity_2m") is not None else None,
+        wind_kmh=float(current["wind_speed_10m"]) if current.get("wind_speed_10m") is not None else None,
+        weather_summary=summary,
+        source_url=f"{forecast_url}?latitude={lat}&longitude={lon}",
+    )
+
+
+def get_tomorrow_forecast_from_open_meteo(user_text: str, tz: str = "Asia/Seoul", timeout_s: int = 8) -> ForecastResult | None:
+    """키 없이 사용 가능한 Open-Meteo로 '내일' 일간 예보를 가져옵니다.
+
+    - Geocoding API로 위치를 찾고
+    - Forecast API의 daily(tmin/tmax/precip_prob/weather_code)로 내일 값을 반환합니다.
+    """
+    location_hint = _extract_location_hint(user_text) or user_text.strip()
+    geo_result = _geocode_location(location_hint, timeout_s=timeout_s)
+    if not geo_result:
+        return None
+
+    lat, lon, location_name = geo_result
 
     forecast_url = "https://api.open-meteo.com/v1/forecast"
     forecast_params = {
