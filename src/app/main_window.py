@@ -54,7 +54,7 @@ from core.settings import (
 from core.request_routing import classify_user_request, looks_like_error_report
 from repositories.chat_repository import ChatRepository, DEFAULT_CHAT_TITLE, make_title
 from services.file_action_service import copy_path_to_desktop, move_path_to_recycle_bin
-from services.schedule_service import pop_due_schedules
+from services.schedule_service import list_schedules, pop_due_schedules
 from services.search_facade import get_everything_status, launch_everything, reload_rag_backend, warm_up_rag_backend
 from ui.styles import (
     APP_TOOLTIP_STYLE,
@@ -69,6 +69,7 @@ from ui.styles import (
     INPUT_PANEL_STYLE,
     MESSAGE_CONTAINER_STYLE,
     MODE_BADGE_STYLE,
+    MODEL_SELECTOR_STYLE,
     PRIMARY_BUTTON_STYLE,
     SECTION_LABEL_STYLE,
     SIDEBAR_PANEL_STYLE,
@@ -80,7 +81,9 @@ from ui.styles import (
     VERTICAL_DIVIDER_STYLE,
 )
 from ui.widgets import (
+    ArcReactorWidget,
     AutoExpandingTextEdit,
+    BlueprintGridWidget,
     ChatMessageBubble,
     FileSearchResultsBubble,
     HomeDashboardWidget,
@@ -234,12 +237,24 @@ class JarvisMainWindow(QMainWindow):
             due_items = pop_due_schedules()
         except Exception:
             return
+        if due_items:
+            self._refresh_dashboard_telemetry()
         for item in due_items:
             body = f"{item['title']} ({item['due_at']})"
             if item.get("memo"):
                 body += f"\n{item['memo']}"
             if self.tray_icon and self.tray_icon.isVisible():
                 self.tray_icon.showMessage("⏰ Jarvis 일정 알림", body, QSystemTrayIcon.Information, 10000)
+
+    def _refresh_dashboard_telemetry(self):
+        """대시보드의 예정 일정 텔레메트리를 최신 상태로 갱신합니다."""
+        if not hasattr(self, "home_dashboard"):
+            return
+        try:
+            count = len(list_schedules(include_past=False))
+        except Exception:
+            count = 0
+        self.home_dashboard.refresh_telemetry(count)
 
     def _update_everything_status(self):
         """Poll Everything availability safely."""
@@ -398,26 +413,40 @@ class JarvisMainWindow(QMainWindow):
         return sidebar_widget
 
     def _build_sidebar_title(self):
-        """Build sidebar title area."""
-        title_widget = QWidget()
-        title_widget.setStyleSheet(TRANSPARENT_BACKGROUND_STYLE)
-        title_layout = QHBoxLayout(title_widget)
-        title_layout.setContentsMargins(0, 0, 0, 8)
-        title_layout.setSpacing(8)
+        """Build Hologram HUD sidebar title card."""
+        card = QFrame()
+        card.setStyleSheet(
+            "QFrame { background: #0A182E; border: 1px solid #1E4976; border-radius: 10px; }"
+        )
+        card_layout = QHBoxLayout(card)
+        card_layout.setContentsMargins(10, 8, 10, 8)
+        card_layout.setSpacing(8)
 
-        icon_path = resource_path("images/pngegg.png")
-        if os.path.exists(icon_path):
-            icon_label = QLabel()
-            pixmap = QPixmap(icon_path).scaled(24, 24, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            icon_label.setPixmap(pixmap)
-            icon_label.setStyleSheet(TRANSPARENT_BACKGROUND_STYLE)
-            title_layout.addWidget(icon_label)
+        reactor = ArcReactorWidget(size=30, animate=True)
+        card_layout.addWidget(reactor)
 
-        title_label = QLabel("Jarvis")
-        title_label.setStyleSheet(TITLE_LABEL_STYLE)
-        title_layout.addWidget(title_label)
-        title_layout.addStretch()
-        return title_widget
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+        title_label = QLabel("J.A.R.V.I.S")
+        title_label.setStyleSheet(
+            "color: #38BDF8; font-family: Consolas, 'Segoe UI'; font-size: 13px; font-weight: bold; background: transparent; border: none;"
+        )
+        sub_label = QLabel("HUD v5.0 // ONLINE")
+        sub_label.setStyleSheet(
+            "color: #7DD3FC; font-family: Consolas, 'Segoe UI'; font-size: 9px; background: transparent; border: none;"
+        )
+        text_col.addWidget(title_label)
+        text_col.addWidget(sub_label)
+        card_layout.addLayout(text_col)
+        card_layout.addStretch()
+
+        wrapper = QWidget()
+        wrapper.setStyleSheet(TRANSPARENT_BACKGROUND_STYLE)
+        wrapper_layout = QVBoxLayout(wrapper)
+        wrapper_layout.setContentsMargins(0, 0, 0, 8)
+        wrapper_layout.addWidget(card)
+        return wrapper
 
     def _build_chat_panel(self):
         """Build the right chat panel."""
@@ -463,27 +492,7 @@ class JarvisMainWindow(QMainWindow):
         header_layout.addWidget(self.everything_badge)
 
         self.model_selector = QComboBox()
-        model_selector_style = """
-            QComboBox {
-                background-color: #2C2F36;
-                color: #A0A5B5;
-                border: 1px solid #3E4451;
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 11px;
-                font-weight: bold;
-            }
-            QComboBox::drop-down {
-                border: none;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #2C2F36;
-                color: #A0A5B5;
-                selection-background-color: #3E4451;
-                border: 1px solid #3E4451;
-            }
-        """
-        self.model_selector.setStyleSheet(model_selector_style)
+        self.model_selector.setStyleSheet(MODEL_SELECTOR_STYLE)
         self._populate_model_selector()
         self.model_selector.currentIndexChanged.connect(self.handle_model_changed)
         header_layout.addWidget(self.model_selector)
@@ -562,7 +571,7 @@ class JarvisMainWindow(QMainWindow):
         self.scroll.setWidgetResizable(True)
         self.scroll.setStyleSheet(CHAT_SCROLL_AREA_STYLE)
 
-        self.message_container = QWidget()
+        self.message_container = BlueprintGridWidget()
         self.message_container.setStyleSheet(MESSAGE_CONTAINER_STYLE)
         self.chat_layout = QVBoxLayout(self.message_container)
         self.chat_layout.setContentsMargins(16, 16, 16, 16)
@@ -631,8 +640,9 @@ class JarvisMainWindow(QMainWindow):
             self.save_current_chat()
         self.chat_session.reset()
         self.clear_message_area()
-        self.chat_title_label.setText("홈 대시보드")
+        self.chat_title_label.setText("CORE_DASHBOARD // READY")
         self.chat_list.clearSelection()
+        self._refresh_dashboard_telemetry()
         self.content_stack.setCurrentWidget(self.home_dashboard)
 
     def append_user_message(self, text):
@@ -986,6 +996,7 @@ class JarvisMainWindow(QMainWindow):
         self._restore_input_ready_state()
         self.save_current_chat()
         self.reload_chat_list()
+        self._refresh_dashboard_telemetry()
 
     def _extract_regex_from_response(self, text):
         """Extract a regex pattern from the response text."""
@@ -1032,8 +1043,8 @@ class JarvisMainWindow(QMainWindow):
             self.chat_list.addItem(item)
             if data["id"] == self.chat_session.current_chat_id:
                 item.setSelected(True)
-                item.setBackground(QColor("#262421"))
-                item.setForeground(QColor("#FEF3C7"))
+                item.setBackground(QColor("#102C4F"))
+                item.setForeground(QColor("#F0F9FF"))
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)

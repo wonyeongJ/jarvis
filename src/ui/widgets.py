@@ -10,8 +10,8 @@ import re
 
 import markdown2
 from pygments.formatters import HtmlFormatter
-from PyQt5.QtCore import QObject, QTimer, QRect, QSize, Qt, QUrlQuery, pyqtSignal, QRunnable, QThreadPool
-from PyQt5.QtGui import QColor, QCursor, QFont
+from PyQt5.QtCore import QObject, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrlQuery, pyqtSignal
+from PyQt5.QtGui import QColor, QCursor, QFont, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -79,20 +79,20 @@ class MarkdownRenderer:
         full_style = f"""
         <style>
         {style}
-        body {{ font-family: 'Segoe UI', sans-serif; font-size: 14px; line-height: 1.6; color: #F5F5F4; }}
+        body {{ font-family: 'Segoe UI', sans-serif; font-size: 14px; line-height: 1.6; color: #E0F2FE; }}
         p {{ margin: 4px 0; }}
-        blockquote {{ border-left: 3px solid #F59E0B; margin: 6px 0; padding: 4px 12px; color: #D6D3D1; background: #191816; border-radius: 4px; }}
+        blockquote {{ border-left: 3px solid #38BDF8; margin: 6px 0; padding: 4px 12px; color: #BAE6FD; background: #071020; border-radius: 4px; }}
         table {{ border-collapse: collapse; margin: 8px 0; width: 100%; font-size: 13px; }}
-        th, td {{ border: 1px solid #3A3632; padding: 6px 10px; text-align: left; }}
-        th {{ background: #262421; color: #FEF3C7; font-weight: bold; }}
-        tr:nth-child(even) td {{ background: #191816; }}
+        th, td {{ border: 1px solid #1E4976; padding: 6px 10px; text-align: left; }}
+        th {{ background: #0E2442; color: #38BDF8; font-weight: bold; }}
+        tr:nth-child(even) td {{ background: #081529; }}
         .code-wrapper {{ margin: 6px 0; }}
-        .copy-link {{ float: right; font-size: 11px; color: #A8A29E;
+        .copy-link {{ float: right; font-size: 11px; color: #7DD3FC;
                       text-decoration: none; padding: 2px 8px;
-                      background: #2A2724; border: 1px solid #3A3632; border-radius: 5px; }}
-        .copy-link:hover {{ color: #141413; background: #F59E0B; border-color: #F59E0B; }}
+                      background: #0E2442; border: 1px solid #1E4976; border-radius: 5px; }}
+        .copy-link:hover {{ color: #040B16; background: #38BDF8; border-color: #38BDF8; }}
         .codehilite {{ border-radius: 8px; padding: 10px; overflow-x: auto;
-                       margin: 0; clear: both; }}
+                       margin: 0; clear: both; border: 1px solid #16325C; }}
         .codehilite pre {{ margin: 0; }}
         code {{ font-family: 'Consolas', monospace; font-size: 13px; }}
         </style>
@@ -409,13 +409,13 @@ class FileSearchResultItemDelegate(QStyledItemDelegate):
         """아이콘, 파일명, 경로를 포함한 검색 결과 행을 그립니다."""
         painter.save()
         if option.state & QStyle.State_Selected:
-            painter.fillRect(option.rect, QColor("#D97706"))
+            painter.fillRect(option.rect, QColor("#0284C7"))
         elif option.state & QStyle.State_MouseOver:
-            painter.fillRect(option.rect, QColor("#24221F"))
+            painter.fillRect(option.rect, QColor("#102847"))
         else:
-            painter.fillRect(option.rect, QColor("#1D1C1A"))
+            painter.fillRect(option.rect, QColor("#0A182E"))
 
-        painter.setPen(QColor("#2E2B28"))
+        painter.setPen(QColor("#1E4976"))
         painter.drawLine(option.rect.left(), option.rect.bottom(), option.rect.right(), option.rect.bottom())
 
         full_path = index.data(Qt.UserRole)
@@ -428,10 +428,10 @@ class FileSearchResultItemDelegate(QStyledItemDelegate):
         width = option.rect.width() - 24
 
         is_selected = bool(option.state & QStyle.State_Selected)
-        name_color = QColor("#FFFFFF") if is_selected else QColor("#F5F5F4")
-        path_color = QColor("#FEF3C7") if is_selected else QColor("#A8A29E")
+        name_color = QColor("#FFFFFF") if is_selected else QColor("#E0F2FE")
+        path_color = QColor("#F0F9FF") if is_selected else QColor("#7DD3FC")
 
-        painter.setPen(QColor("#78716C") if not is_selected else QColor("#FEF3C7"))
+        painter.setPen(QColor("#5B8AB8") if not is_selected else QColor("#F0F9FF"))
         painter.setFont(QFont("Segoe UI", 10))
         painter.drawText(QRect(x_pos, y_pos, 28, self.ROW_HEIGHT), Qt.AlignVCenter | Qt.AlignRight, f"{number}.")
 
@@ -677,8 +677,120 @@ class ChatMessageBubble(QWidget):
             self._start_async_render(next_text)
 
 
+class ArcReactorWidget(QWidget):
+    """스타크 아크 리액터 HUD 코어를 QPainter로 그리는 커스텀 위젯입니다."""
+
+    def __init__(self, size: int = 76, animate: bool = True, parent=None):
+        """코어 크기와 회전 애니메이션 여부를 초기화합니다."""
+        super().__init__(parent)
+        self._size = size
+        self._animate = animate
+        self._angle = 0.0
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(60)
+        self._timer.timeout.connect(self._advance_angle)
+
+    def _advance_angle(self):
+        """회전 각도를 부드럽게 진행하고 다시 그립니다."""
+        self._angle = (self._angle + 1.2) % 360.0
+        self.update()
+
+    def showEvent(self, event):
+        """화면에 보일 때만 애니메이션 타이머를 시작합니다."""
+        super().showEvent(event)
+        if self._animate and not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event):
+        """숨겨질 때 애니메이션 타이머를 중지해 CPU 점유를 0으로 유지합니다."""
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        """동심원 아크 링과 코어 삼각형을 안티앨리어싱으로 그립니다."""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        radius = min(cx, cy) - 3.0
+        if radius <= 4.0:
+            return
+
+        cyan = QColor("#38BDF8")
+        amber = QColor("#F59E0B")
+        glow = QColor("#E0F2FE")
+
+        # 바깥쪽 회전 대시 링
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(self._angle)
+        outer_pen = QPen(cyan, max(1.4, radius * 0.06))
+        outer_pen.setDashPattern([4, 3])
+        painter.setPen(outer_pen)
+        painter.drawEllipse(QRectF(-radius, -radius, radius * 2, radius * 2))
+        painter.restore()
+
+        # 중간 역회전 앰버 세그먼트 링
+        r_mid = radius * 0.74
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(-self._angle * 0.7)
+        mid_pen = QPen(amber, max(1.2, radius * 0.05))
+        mid_pen.setDashPattern([6, 4])
+        painter.setPen(mid_pen)
+        painter.drawEllipse(QRectF(-r_mid, -r_mid, r_mid * 2, r_mid * 2))
+        painter.restore()
+
+        # 안쪽 실선 링
+        r_in = radius * 0.50
+        painter.setPen(QPen(cyan, max(1.5, radius * 0.065)))
+        painter.drawEllipse(QRectF(cx - r_in, cy - r_in, r_in * 2, r_in * 2))
+
+        # 스타크 삼각형 코어
+        r_tri = radius * 0.36
+        triangle = QPolygonF([
+            QPointF(cx, cy - r_tri),
+            QPointF(cx + r_tri * 0.866, cy + r_tri * 0.5),
+            QPointF(cx - r_tri * 0.866, cy + r_tri * 0.5),
+        ])
+        painter.setPen(QPen(cyan, max(1.2, radius * 0.05)))
+        painter.drawPolygon(triangle)
+
+        # 중앙 발광 코어 점
+        r_dot = max(2.2, radius * 0.13)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(cyan)
+        painter.drawEllipse(QRectF(cx - r_dot, cy - r_dot, r_dot * 2, r_dot * 2))
+        r_core = r_dot * 0.5
+        painter.setBrush(glow)
+        painter.drawEllipse(QRectF(cx - r_core, cy - r_core, r_core * 2, r_core * 2))
+
+
+class BlueprintGridWidget(QWidget):
+    """깊은 사파이어 배경 위에 미세한 블루프린트 격자를 그리는 컨테이너입니다."""
+
+    def paintEvent(self, event):
+        """배경색과 24px 간격의 은은한 시안 격자를 그립니다."""
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#040B16"))
+
+        grid_pen = QPen(QColor(56, 189, 248, 14), 1)
+        painter.setPen(grid_pen)
+        step = 24
+        w = self.width()
+        h = self.height()
+        for x in range(0, w, step):
+            painter.drawLine(x, 0, x, h)
+        for y in range(0, h, step):
+            painter.drawLine(0, y, w, y)
+
+
 class BentoActionCard(QFrame):
-    """홈 대시보드에서 클릭 가능한 기능 안내 카드입니다."""
+    """홈 대시보드에서 클릭 가능한 HUD 기능 카드입니다."""
 
     clicked = pyqtSignal(str)
 
@@ -691,13 +803,13 @@ class BentoActionCard(QFrame):
         self.setStyleSheet(BENTO_CARD_STYLE)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(8)
+        layout.setContentsMargins(18, 15, 18, 15)
+        layout.setSpacing(7)
 
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
         title_label = QLabel(title)
-        title_label.setStyleSheet(f"color: {title_color}; font-size: 14px; font-weight: bold; background: transparent;")
+        title_label.setStyleSheet(f"color: {title_color}; font-size: 13px; font-weight: bold; background: transparent;")
         top_row.addWidget(title_label)
         top_row.addStretch()
 
@@ -711,11 +823,11 @@ class BentoActionCard(QFrame):
 
         desc_label = QLabel(description)
         desc_label.setWordWrap(True)
-        desc_label.setStyleSheet("color: #A8A29E; font-size: 12px; background: transparent;")
+        desc_label.setStyleSheet("color: #BAE6FD; font-size: 12px; background: transparent;")
         layout.addWidget(desc_label)
 
         example_label = QLabel(example_text)
-        example_label.setStyleSheet("color: #78716C; font-size: 11px; background: transparent;")
+        example_label.setStyleSheet("color: #5B8AB8; font-size: 11px; background: transparent;")
         layout.addWidget(example_label)
 
     def mousePressEvent(self, event):
@@ -725,95 +837,99 @@ class BentoActionCard(QFrame):
         super().mousePressEvent(event)
 
 
-class HomeDashboardWidget(QWidget):
-    """새 채팅 시작 시 표시되는 Jarvis 홈 대시보드 위젯입니다."""
+class HomeDashboardWidget(BlueprintGridWidget):
+    """새 채팅 시작 시 표시되는 Hologram Blueprint HUD 대시보드입니다."""
 
     card_selected = pyqtSignal(str)
     reindex_requested = pyqtSignal()
 
     def __init__(self, parent=None):
-        """인사말, RAG 재색인 버튼, 4대 Bento 카드를 배치합니다."""
+        """아크 리액터 히어로, 텔레메트리 스트립, RAG 재색인 버튼, 4대 HUD 카드를 배치합니다."""
         super().__init__(parent)
-        self.setStyleSheet("background: #141413;")
 
         outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(36, 32, 36, 24)
-        outer_layout.setSpacing(20)
+        outer_layout.setContentsMargins(36, 28, 36, 24)
+        outer_layout.setSpacing(18)
         outer_layout.addStretch(1)
 
-        header_row = QHBoxLayout()
-        header_row.setSpacing(12)
+        # 상단 우측 RAG 재색인 바
+        top_bar = QHBoxLayout()
+        top_bar.addStretch()
+        self.reindex_status_label = QLabel("")
+        self.reindex_status_label.setStyleSheet("color: #7DD3FC; font-size: 11px; background: transparent;")
+        top_bar.addWidget(self.reindex_status_label)
 
-        greeting_col = QVBoxLayout()
-        greeting_col.setSpacing(4)
-        greeting_title = QLabel("안녕하십니까, 마스터.")
-        greeting_title.setStyleSheet("color: #F5F5F4; font-size: 22px; font-weight: bold; background: transparent;")
-        greeting_sub = QLabel("원하시는 작업을 선택하시거나 아래 입력창에 바로 하명하십시오.")
-        greeting_sub.setStyleSheet("color: #A8A29E; font-size: 13px; background: transparent;")
-        greeting_col.addWidget(greeting_title)
-        greeting_col.addWidget(greeting_sub)
-        header_row.addLayout(greeting_col)
-        header_row.addStretch()
-
-        reindex_col = QVBoxLayout()
-        reindex_col.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        reindex_col.setSpacing(4)
         self.reindex_button = QPushButton("🔄 RAG 재색인")
         self.reindex_button.setCursor(Qt.PointingHandCursor)
         self.reindex_button.setStyleSheet(RAG_REINDEX_BUTTON_STYLE)
         self.reindex_button.clicked.connect(self.reindex_requested.emit)
-        reindex_col.addWidget(self.reindex_button)
+        top_bar.addWidget(self.reindex_button)
+        outer_layout.addLayout(top_bar)
 
-        self.reindex_status_label = QLabel("")
-        self.reindex_status_label.setStyleSheet("color: #78716C; font-size: 11px; background: transparent;")
-        self.reindex_status_label.setAlignment(Qt.AlignRight)
-        reindex_col.addWidget(self.reindex_status_label)
-        header_row.addLayout(reindex_col)
-        outer_layout.addLayout(header_row)
+        # 중앙 아크 리액터 히어로
+        hero_col = QVBoxLayout()
+        hero_col.setAlignment(Qt.AlignCenter)
+        hero_col.setSpacing(8)
+
+        self.reactor_widget = ArcReactorWidget(size=78, animate=True)
+        hero_col.addWidget(self.reactor_widget, alignment=Qt.AlignCenter)
+
+        greeting_title = QLabel("안녕하십니까, 마스터.")
+        greeting_title.setAlignment(Qt.AlignCenter)
+        greeting_title.setStyleSheet("color: #F0F9FF; font-size: 21px; font-weight: bold; background: transparent;")
+        hero_col.addWidget(greeting_title)
+
+        self.telemetry_label = QLabel("ALL LOCAL & CLOUD MODULES SYNCHRONIZED · 예정 일정 0건")
+        self.telemetry_label.setAlignment(Qt.AlignCenter)
+        self.telemetry_label.setStyleSheet(
+            "color: #7DD3FC; font-family: Consolas, 'Segoe UI'; font-size: 11px; background: transparent;"
+        )
+        hero_col.addWidget(self.telemetry_label)
+        outer_layout.addLayout(hero_col)
 
         cards_grid = QGridLayout()
         cards_grid.setSpacing(14)
 
         card_specs = [
             (
-                "🔎 PC 파일 즉시 검색",
+                "[01] 🔎 PC 파일 검색 · 읽기",
                 "Everything",
-                "#2A261F",
-                "#FCD34D",
-                "#FBBF24",
-                "회의록, PDF, 엑셀 파일을 찾아 바로 열거나 바탕화면으로 복사합니다.",
-                '예: "내 PC에서 회의록 찾아줘"',
+                "#0C2338",
+                "#38BDF8",
+                "#38BDF8",
+                "PC 파일을 찾아 바로 열거나 PDF·DOCX·코드 내용까지 읽어 요약합니다.",
+                '예: "내 PC에서 회의록 찾아서 요약해줘"',
                 "내 PC에서 ",
             ),
             (
-                "📚 사내 문서 RAG",
+                "[02] 📅 일정 등록 · Windows 푸시",
+                "트레이 알림",
+                "#2A200C",
+                "#FBBF24",
+                "#FBBF24",
+                "자연어로 일정을 등록하면 지정된 날짜·시각에 Windows 푸시 알림을 띄웁니다.",
+                '예: "내일 오후 3시에 주간 보고서 작성 알림 등록해줘"',
+                "내일 오후 ",
+            ),
+            (
+                "[03] 📚 사내 문서 RAG",
                 "로컬 벡터DB",
-                "#162922",
-                "#6EE7B7",
+                "#082722",
                 "#34D399",
-                "인사 규정, 연차, 법인카드, 복리후생 문서를 근거로 정확히 답변합니다.",
+                "#34D399",
+                "DOCX 표 데이터와 PDF·Markdown 규정을 근거로 정확하게 답변합니다.",
                 '예: "연차 규정 알려줘"',
                 "사내 규정에서 ",
             ),
             (
-                "💻 Java / Oracle SQL / 정규식",
-                "엔지니어링",
-                "#1A2433",
-                "#93C5FD",
-                "#60A5FA",
-                "스택트레이스 원인 분석, Oracle 쿼리 작성, 정규식 라이브 테스트를 지원합니다.",
-                '예: "이메일 검증 Java 정규식 만들어줘"',
-                "",
-            ),
-            (
-                "📈 주가 · 실시간 날씨",
-                "실시간 데이터",
-                "#2E1D27",
-                "#F9A8D4",
+                "[04] 📈 주가 · 날씨 · Java/SQL",
+                "실시간·개발",
+                "#25142B",
                 "#F472B6",
-                "RSI·MACD·볼린저밴드 기술적 분석과 지역별 오늘·내일 날씨를 조회합니다.",
-                '예: "삼성전자 주가 기술적 분석해줘"',
-                "오늘 ",
+                "#F472B6",
+                "종목 기술적 지표(RSI/MACD/MA), 실시간 날씨·예보, Java·Oracle SQL·정규식을 지원합니다.",
+                '예: "삼성중공업 주식 분석해줘"',
+                "",
             ),
         ]
 
@@ -824,6 +940,12 @@ class HomeDashboardWidget(QWidget):
 
         outer_layout.addLayout(cards_grid)
         outer_layout.addStretch(2)
+
+    def refresh_telemetry(self, schedule_count: int):
+        """예정된 일정 건수를 대시보드 텔레메트리 문구에 반영합니다."""
+        self.telemetry_label.setText(
+            f"ALL LOCAL & CLOUD MODULES SYNCHRONIZED · 예정 일정 {schedule_count}건"
+        )
 
     def set_reindexing(self, busy: bool, status_text: str = ""):
         """RAG 재색인 버튼 상태와 안내 문구를 갱신합니다."""
