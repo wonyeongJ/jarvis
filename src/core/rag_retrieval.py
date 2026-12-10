@@ -29,6 +29,11 @@ GENERIC_QUERY_TOKENS = {
 
 _INDEXED_FILENAMES_CACHE = {}
 
+
+def clear_indexed_filenames_cache():
+    """재색인 후 파일명 목록 캐시를 비웁니다."""
+    _INDEXED_FILENAMES_CACHE.clear()
+
 def normalize_match_text(text: str) -> str:
     """문서명과 질의를 비교하기 쉬운 형태로 정규화합니다."""
     normalized = Path(text).stem.lower()

@@ -5,6 +5,7 @@
 """
 
 import datetime
+import uuid
 
 from repositories.chat_repository import ChatRepository, DEFAULT_CHAT_TITLE
 
@@ -19,8 +20,8 @@ class ChatSession:
         self.messages = []
 
     def _generate_chat_id(self):
-        """새 대화에 사용할 시간 기반 ID 를 생성합니다."""
-        return datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        """새 대화에 사용할 고유 ID 를 생성합니다."""
+        return f"{datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:4]}"
 
     def reset(self):
         """현재 세션을 비우고 새 대화를 시작할 준비를 합니다."""

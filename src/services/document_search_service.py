@@ -11,10 +11,10 @@ import threading
 from pathlib import Path
 
 from core.paths import bundled_data_path, writable_path
-from core.rag_runtime import build_document_context, configure_cache_environment, ensure_rag_backend
+from core.rag_runtime import build_document_context, configure_cache_environment, ensure_rag_backend, reset_rag_backend
 
 
-VECTOR_DB_PATH = bundled_data_path("vectordb")
+VECTOR_DB_PATH = writable_path("vectordb")
 HF_CACHE_DIR = writable_path("hf_cache")
 MODEL_CACHE_DIR = bundled_data_path("model_cache")
 configure_cache_environment(HF_CACHE_DIR, offline=getattr(sys, "frozen", False))
@@ -118,6 +118,17 @@ def warm_up_rag_backend():
     if _should_prefer_rag_subprocess():
         _start_rag_worker_process()
         return
+    ensure_rag_backend(VECTOR_DB_PATH, MODEL_CACHE_DIR, local_files_only=getattr(sys, "frozen", False))
+
+
+def reload_rag_backend():
+    """재색인 완료 후 상주 RAG 워커와 캐시를 새로 고칩니다."""
+    with _rag_worker_lock:
+        _stop_rag_worker_process()
+        reset_rag_backend()
+        if _should_prefer_rag_subprocess():
+            _start_rag_worker_process()
+            return
     ensure_rag_backend(VECTOR_DB_PATH, MODEL_CACHE_DIR, local_files_only=getattr(sys, "frozen", False))
 
 

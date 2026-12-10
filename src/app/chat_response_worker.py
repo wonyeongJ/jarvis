@@ -19,6 +19,7 @@ from core.settings import (
 )
 from core.request_routing import classify_user_request, summarize_project_folder
 from services.file_action_service import read_local_file_text
+from services.schedule_service import add_schedule, delete_schedule, list_schedules
 from services.search_facade import (
     is_everything_available,
     resolve_file_selection_command,
@@ -120,6 +121,51 @@ GEMINI_TOOL_DECLARATIONS = [
             "required": ["file_path"],
         },
     },
+    {
+        "name": "add_schedule",
+        "description": "사용자의 일정·할 일·리마인더를 등록해 지정된 시각에 Windows 푸시 알림을 보냅니다. '[현재 시각]'을 기준으로 정확한 'YYYY-MM-DD HH:MM' 형식으로 변환해 전달하세요.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "title": {"type": "STRING", "description": "일정 제목 (예: '팀 주간 미팅')"},
+                "due_at": {"type": "STRING", "description": "알림 시각 ('YYYY-MM-DD HH:MM' 형식, 예: '2026-12-11 15:00')"},
+                "memo": {"type": "STRING", "description": "추가 메모 (선택)"},
+            },
+            "required": ["title", "due_at"],
+        },
+    },
+    {
+        "name": "list_schedules",
+        "description": "등록된 일정 목록을 조회합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "include_past": {"type": "BOOLEAN", "description": "이미 알림이 지난 과거 일정도 포함할지 여부 (기본 false)"}
+            },
+        },
+    },
+    {
+        "name": "delete_schedule",
+        "description": "등록된 일정을 제목 키워드나 ID로 삭제합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "keyword": {"type": "STRING", "description": "삭제할 일정 제목 일부 또는 일정 ID"}
+            },
+            "required": ["keyword"],
+        },
+    },
+    {
+        "name": "analyze_project_folder",
+        "description": "지정한 로컬 프로젝트 폴더 경로의 디렉터리 구조와 주요 소스 파일을 읽어 프로젝트 개요와 개선점을 분석합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "folder_path": {"type": "STRING", "description": "분석할 로컬 폴더 절대 경로 (예: 'D:\\\\jarvis')"}
+            },
+            "required": ["folder_path"],
+        },
+    },
 ]
 
 
@@ -142,6 +188,11 @@ class ChatResponseWorker(QThread):
         self.system_prompt = system_prompt
         self.regex_mode = False
         self._collected_pc_items = []
+        self._cancelled = False
+
+    def cancel(self):
+        """사용자가 응답 중지를 요청했을 때 워커를 안전하게 중단 표시합니다."""
+        self._cancelled = True
 
     def run(self):
         """최근 사용자 요청을 분류하고 필요한 문맥을 붙여 응답을 생성합니다."""
@@ -295,6 +346,16 @@ class ChatResponseWorker(QThread):
                 handled, search_result = self._run_web_search_with_direct_answer(refined_query, last_user_message)
                 if handled:
                     return
+        elif not search_result and "일정" in last_user_message and any(k in last_user_message for k in ["알려", "확인", "목록", "뭐", "있어"]):
+            items = list_schedules(include_past=False)
+            if items:
+                lines = [f"- {it['due_at']} | {it['title']}" + (f" ({it['memo']})" if it.get("memo") else "") for it in items]
+                search_result = "[등록된 일정 목록]\n" + "\n".join(lines)
+            else:
+                search_result = "[등록된 일정 목록]\n현재 예정된 일정이 없습니다."
+
+        if self._cancelled:
+            return
 
         messages = self._build_messages(
             last_user_message,
@@ -311,6 +372,8 @@ class ChatResponseWorker(QThread):
             try:
                 response = self._post_ollama_chat(payload, timeout=120, stream=True)
                 for line in response.iter_lines():
+                    if self._cancelled:
+                        return
                     if not line:
                         continue
                     chunk = json.loads(line)
@@ -320,8 +383,12 @@ class ChatResponseWorker(QThread):
                     if chunk.get("done"):
                         break
             except Exception as error:
-                self.finished.emit(f"Jarvis 오류: Ollama 연결에 실패했습니다.\n\n{error}")
+                if not self._cancelled:
+                    self.finished.emit(f"Jarvis 오류: Ollama 연결에 실패했습니다.\n\n{error}")
                 return
+
+        if self._cancelled:
+            return
 
         if full_response.strip():
             final_text = full_response.strip()
@@ -462,6 +529,46 @@ class ChatResponseWorker(QThread):
                 return f"ERROR: {err}"
             return content if content else "(파일 내용이 비어 있습니다)"
 
+        if name == "add_schedule":
+            title = str(args.get("title", "")).strip()
+            due_at = str(args.get("due_at", "")).strip()
+            memo = str(args.get("memo", "")).strip()
+            self.search_status.emit(f"📅 '{title}' 일정을 등록하는 중입니다...")
+            item, err = add_schedule(title, due_at, memo)
+            if err:
+                return f"ERROR: {err}"
+            return f"SCHEDULE_ADDED: id={item['id']}, title={item['title']}, due_at={item['due_at']}, memo={item['memo']}"
+
+        if name == "list_schedules":
+            include_past = bool(args.get("include_past", False))
+            self.search_status.emit("📅 등록된 일정을 확인하는 중입니다...")
+            items = list_schedules(include_past=include_past)
+            if not items:
+                return "EMPTY: 등록된 예정 일정이 없습니다."
+            lines = [
+                f"- id={it['id']} | {it['due_at']} | {it['title']}"
+                + (f" | 메모: {it['memo']}" if it.get("memo") else "")
+                + (" [알림완료]" if it.get("notified") else "")
+                for it in items
+            ]
+            return "SCHEDULES:\n" + "\n".join(lines)
+
+        if name == "delete_schedule":
+            keyword = str(args.get("keyword", "")).strip()
+            self.search_status.emit(f"📅 '{keyword}' 일정을 삭제하는 중입니다...")
+            removed, err = delete_schedule(keyword)
+            if err:
+                return f"ERROR: {err}"
+            return f"SCHEDULE_DELETED: id={removed['id']}, title={removed['title']}, due_at={removed['due_at']}"
+
+        if name == "analyze_project_folder":
+            folder_path = str(args.get("folder_path", "")).strip()
+            self.search_status.emit("🗂 프로젝트 폴더 구조를 분석하는 중입니다...")
+            summary = summarize_project_folder(folder_path)
+            if not summary:
+                return f"ERROR: 유효한 폴더 경로가 아닙니다 ({folder_path})."
+            return self._truncate_text(summary, MAX_SEARCH_RESULT_CHARS)
+
         return f"ERROR: 알 수 없는 도구입니다 ({name})."
 
     def _run_gemini_agent_loop(self, last_user_message: str, now_str: str) -> bool:
@@ -489,6 +596,8 @@ class ChatResponseWorker(QThread):
 
         try:
             for step in range(MAX_TOOL_STEPS + 1):
+                if self._cancelled:
+                    return True
                 payload = {
                     "contents": gemini_contents,
                     "systemInstruction": {"parts": [{"text": self.system_prompt}]},
@@ -498,6 +607,8 @@ class ChatResponseWorker(QThread):
                     payload["tools"] = [{"functionDeclarations": GEMINI_TOOL_DECLARATIONS}]
 
                 response = requests.post(url, json=payload, timeout=120)
+                if self._cancelled:
+                    return True
                 response.raise_for_status()
                 body = response.json()
                 candidates = body.get("candidates") or []
@@ -512,6 +623,8 @@ class ChatResponseWorker(QThread):
                     gemini_contents.append(content_obj)
                     response_parts = []
                     for fc in function_calls:
+                        if self._cancelled:
+                            return True
                         tool_name = fc.get("name", "")
                         tool_args = fc.get("args") or {}
                         tool_result = self._execute_gemini_tool(tool_name, tool_args)
@@ -527,16 +640,22 @@ class ChatResponseWorker(QThread):
                 text_parts = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
                 final_text = "".join(text_parts).strip()
 
+                if self._cancelled:
+                    return True
+
                 if self._collected_pc_items:
                     self.pc_result.emit(self._collected_pc_items)
 
                 self.finished.emit(final_text or "응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
                 return True
 
-            self.finished.emit("응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
+            if not self._cancelled:
+                self.finished.emit("응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
             return True
 
         except Exception as error:
+            if self._cancelled:
+                return True
             from core.settings import get_ollama_model_name
 
             error_desc = self._describe_gemini_error(error)

@@ -10,8 +10,8 @@ import re
 
 import markdown2
 from pygments.formatters import HtmlFormatter
-from PyQt5.QtCore import QObject, QTimer, QRect, QSize, Qt, pyqtSignal, QRunnable, QThreadPool
-from PyQt5.QtGui import QColor, QFont
+from PyQt5.QtCore import QObject, QTimer, QRect, QSize, Qt, QUrlQuery, pyqtSignal, QRunnable, QThreadPool
+from PyQt5.QtGui import QColor, QCursor, QFont
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -31,6 +31,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QStyle,
+    QToolTip,
 )
 
 from services.file_action_service import (
@@ -73,18 +74,23 @@ class MarkdownRenderer:
         import re as common_re
         # 아직 마크다운 링크 형태가 아닌 순수 http URL을 마크다운 문법으로 감싸 클릭 가능하게 만듭니다.
         text = common_re.sub(r'(?<!\]\()(https?://[^\s\)]+)', r'[\1](\1)', text)
-        html = markdown2.markdown(text, extras=["fenced-code-blocks", "target-blank-links"])
+        html = markdown2.markdown(text, extras=["fenced-code-blocks", "target-blank-links", "tables", "strike"])
         style = MarkdownRenderer.formatter.get_style_defs(".codehilite")
         full_style = f"""
         <style>
         {style}
-        body {{ font-family: 'Segoe UI', sans-serif; font-size: 14px; line-height: 1.6; }}
+        body {{ font-family: 'Segoe UI', sans-serif; font-size: 14px; line-height: 1.6; color: #F5F5F4; }}
         p {{ margin: 4px 0; }}
+        blockquote {{ border-left: 3px solid #F59E0B; margin: 6px 0; padding: 4px 12px; color: #D6D3D1; background: #191816; border-radius: 4px; }}
+        table {{ border-collapse: collapse; margin: 8px 0; width: 100%; font-size: 13px; }}
+        th, td {{ border: 1px solid #3A3632; padding: 6px 10px; text-align: left; }}
+        th {{ background: #262421; color: #FEF3C7; font-weight: bold; }}
+        tr:nth-child(even) td {{ background: #191816; }}
         .code-wrapper {{ margin: 6px 0; }}
-        .copy-link {{ float: right; font-size: 11px; color: #888;
-                      text-decoration: none; padding: 1px 6px;
-                      background: #3a3c40; border-radius: 4px; }}
-        .copy-link:hover {{ color: #5865F2; background: #2B2D31; }}
+        .copy-link {{ float: right; font-size: 11px; color: #A8A29E;
+                      text-decoration: none; padding: 2px 8px;
+                      background: #2A2724; border: 1px solid #3A3632; border-radius: 5px; }}
+        .copy-link:hover {{ color: #141413; background: #F59E0B; border-color: #F59E0B; }}
         .codehilite {{ border-radius: 8px; padding: 10px; overflow-x: auto;
                        margin: 0; clear: both; }}
         .codehilite pre {{ margin: 0; }}
@@ -118,7 +124,7 @@ class MarkdownRenderer:
             extractor.feed(raw_html)
             code_text = extractor.get_text().strip()
             encoded = quote(code_text, safe="")
-            button = f'<a class="copy-link" href="copy://{encoded}">복사</a>'
+            button = f'<a class="copy-link" href="copy://code?text={encoded}">복사</a>'
             return f'<div class="code-wrapper">{button}{raw_html}</div>'
 
         html = html_re.sub(r'<div class="codehilite">.*?</div>', wrap_code, html, flags=html_re.DOTALL)
@@ -285,7 +291,16 @@ class AutoTextBrowser(QTextBrowser):
     def _handle_anchor(self, url):
         """copy:// 링크는 클립보드에 복사하고, http/https 일반 링크는 외부 웹 브라우저로 엽니다."""
         if url.scheme() == "copy":
-            QApplication.clipboard().setText(url.path().lstrip("/"))
+            from urllib.parse import unquote
+
+            query = QUrlQuery(url)
+            if query.hasQueryItem("text"):
+                code_text = unquote(query.queryItemValue("text"))
+            else:
+                raw = url.toString()
+                code_text = unquote(raw[len("copy://"):]) if raw.startswith("copy://") else unquote(url.path().lstrip("/"))
+            QApplication.clipboard().setText(code_text)
+            QToolTip.showText(QCursor.pos(), "코드가 복사되었습니다.", self)
         elif url.scheme() in ("http", "https"):
             from PyQt5.QtGui import QDesktopServices
             QDesktopServices.openUrl(url)
@@ -295,10 +310,10 @@ class AutoTextBrowser(QTextBrowser):
         self.setFixedHeight(self._calc_height())
 
     def _calc_height(self):
-        """현재 문서 높이를 계산하고 최대 높이를 제한합니다."""
+        """현재 문서 높이를 계산하고 긴 답변이 잘리지 않도록 여유 있게 허용합니다."""
         self.document().setTextWidth(self.viewport().width() or 640)
         height = int(self.document().size().height()) + 28
-        return min(height, 800)
+        return max(44, min(height, 12000))
 
     def resizeEvent(self, event):
         """가로폭이 바뀌면 높이도 다시 계산합니다."""
@@ -394,13 +409,13 @@ class FileSearchResultItemDelegate(QStyledItemDelegate):
         """아이콘, 파일명, 경로를 포함한 검색 결과 행을 그립니다."""
         painter.save()
         if option.state & QStyle.State_Selected:
-            painter.fillRect(option.rect, QColor("#5865F2"))
+            painter.fillRect(option.rect, QColor("#D97706"))
         elif option.state & QStyle.State_MouseOver:
-            painter.fillRect(option.rect, QColor("#383A40"))
+            painter.fillRect(option.rect, QColor("#24221F"))
         else:
-            painter.fillRect(option.rect, QColor("#2B2D31"))
+            painter.fillRect(option.rect, QColor("#1D1C1A"))
 
-        painter.setPen(QColor("#3a3c40"))
+        painter.setPen(QColor("#2E2B28"))
         painter.drawLine(option.rect.left(), option.rect.bottom(), option.rect.right(), option.rect.bottom())
 
         full_path = index.data(Qt.UserRole)
@@ -413,10 +428,10 @@ class FileSearchResultItemDelegate(QStyledItemDelegate):
         width = option.rect.width() - 24
 
         is_selected = bool(option.state & QStyle.State_Selected)
-        name_color = QColor("#FFFFFF") if is_selected else QColor("#DBDEE1")
-        path_color = QColor("#C0C8FF") if is_selected else QColor("#72767D")
+        name_color = QColor("#FFFFFF") if is_selected else QColor("#F5F5F4")
+        path_color = QColor("#FEF3C7") if is_selected else QColor("#A8A29E")
 
-        painter.setPen(QColor("#888") if not is_selected else QColor("#C0C8FF"))
+        painter.setPen(QColor("#78716C") if not is_selected else QColor("#FEF3C7"))
         painter.setFont(QFont("Segoe UI", 10))
         painter.drawText(QRect(x_pos, y_pos, 28, self.ROW_HEIGHT), Qt.AlignVCenter | Qt.AlignRight, f"{number}.")
 

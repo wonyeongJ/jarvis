@@ -6,9 +6,9 @@ UI 톤을 조정할 수 있게 합니다.
 
 APP_TOOLTIP_STYLE = """
     QToolTip {
-        background: #1E1F22;
-        color: #DBDEE1;
-        border: 1px solid #444;
+        background: #1D1C1A;
+        color: #F5F5F4;
+        border: 1px solid #3A3632;
         border-radius: 6px;
         padding: 5px 8px;
         font-size: 12px;
@@ -75,8 +75,8 @@ TEXT_EDIT_STYLE = """
 
 PASTED_BADGE_STYLE = """
     QLabel {
-        background: #5865F2;
-        color: white;
+        background: #F59E0B;
+        color: #141413;
         font-size: 11px;
         font-weight: bold;
         border-radius: 6px;
@@ -85,28 +85,28 @@ PASTED_BADGE_STYLE = """
     }
 """
 
-REGEX_PANEL_TITLE_STYLE = "color: #FAA61A; font-size: 12px; font-weight: bold;"
-REGEX_PANEL_LABEL_STYLE = "color: #DBDEE1; font-size: 12px;"
-REGEX_RESULT_IDLE_STYLE = "color: #72767D; font-size: 12px; padding: 2px 4px;"
-REGEX_RESULT_SUCCESS_STYLE = "color: #57F287; font-size: 12px; padding: 2px 4px;"
-REGEX_RESULT_FAILURE_STYLE = "color: #ED4245; font-size: 12px; padding: 2px 4px;"
-REGEX_RESULT_WARNING_STYLE = "color: #FAA61A; font-size: 12px; padding: 2px 4px;"
+REGEX_PANEL_TITLE_STYLE = "color: #FBBF24; font-size: 12px; font-weight: bold;"
+REGEX_PANEL_LABEL_STYLE = "color: #E7E5E4; font-size: 12px;"
+REGEX_RESULT_IDLE_STYLE = "color: #78716C; font-size: 12px; padding: 2px 4px;"
+REGEX_RESULT_SUCCESS_STYLE = "color: #34D399; font-size: 12px; padding: 2px 4px;"
+REGEX_RESULT_FAILURE_STYLE = "color: #F87171; font-size: 12px; padding: 2px 4px;"
+REGEX_RESULT_WARNING_STYLE = "color: #FBBF24; font-size: 12px; padding: 2px 4px;"
 REGEX_PATTERN_INPUT_STYLE = """
-    QLineEdit { background: #1E1F22; color: #FAA61A; border: 1px solid #444;
+    QLineEdit { background: #1D1C1A; color: #FBBF24; border: 1px solid #3A3632;
                 border-radius: 6px; padding: 5px 10px; font-family: Consolas; font-size: 13px; }
 """
 REGEX_TEST_INPUT_STYLE = """
-    QLineEdit { background: #1E1F22; color: #DBDEE1; border: 1px solid #444;
+    QLineEdit { background: #1D1C1A; color: #F5F5F4; border: 1px solid #3A3632;
                 border-radius: 6px; padding: 5px 10px; font-size: 13px; }
 """
 
-FILE_RESULTS_HEADER_STYLE = "color: #57F287; font-size: 12px; font-weight: bold; padding: 2px 4px;"
+FILE_RESULTS_HEADER_STYLE = "color: #34D399; font-size: 12px; font-weight: bold; padding: 2px 4px;"
 FILE_RESULTS_LIST_STYLE = """
     QListWidget {
-        background: #2B2D31;
-        color: #DBDEE1;
+        background: #1D1C1A;
+        color: #F5F5F4;
         border-radius: 12px;
-        border: none;
+        border: 1px solid #2E2B28;
         outline: none;
     }
     QListWidget::item { border: none; }
@@ -114,9 +114,9 @@ FILE_RESULTS_LIST_STYLE = """
 
 CONTEXT_MENU_STYLE = """
     QMenu {
-        background: #2B2D31;
-        color: #DBDEE1;
-        border: 1px solid #555;
+        background: #1D1C1A;
+        color: #F5F5F4;
+        border: 1px solid #3A3632;
         border-radius: 8px;
         padding: 4px;
         font-size: 13px;
@@ -125,8 +125,8 @@ CONTEXT_MENU_STYLE = """
         padding: 7px 20px;
         border-radius: 4px;
     }
-    QMenu::item:selected { background: #5865F2; color: white; }
-    QMenu::separator { height: 1px; background: #444; margin: 3px 8px; }
+    QMenu::item:selected { background: #D97706; color: white; }
+    QMenu::separator { height: 1px; background: #2E2B28; margin: 3px 8px; }
 """
 
 TIMESTAMP_LEFT_STYLE = "color: #72767D; font-size: 10px; padding-left: 4px;"
@@ -193,4 +193,29 @@ BENTO_CARD_STYLE = """
         background: #24221F;
         border: 1px solid #F59E0B;
     }
+"""
+
+CHAT_SEARCH_INPUT_STYLE = """
+    QLineEdit {
+        background: #141413;
+        color: #E7E5E4;
+        border: 1px solid #2C2A28;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 12px;
+    }
+    QLineEdit:focus { border-color: #F59E0B; }
+"""
+
+STOP_BUTTON_STYLE = """
+    QPushButton {
+        background: #3B1D1D;
+        color: #FCA5A5;
+        border: 1px solid #7F1D1D;
+        border-radius: 10px;
+        padding: 9px 14px;
+        font-size: 12px;
+        font-weight: bold;
+    }
+    QPushButton:hover { background: #DC2626; color: white; border-color: #DC2626; }
 """

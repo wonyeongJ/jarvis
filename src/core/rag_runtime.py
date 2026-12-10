@@ -12,6 +12,7 @@ from core.settings import get_rag_collection_name, get_rag_embedding_model
 
 from core.rag_retrieval import (
     build_overview_context,
+    clear_indexed_filenames_cache,
     format_context_rows,
     has_meaningful_match,
     infer_candidate_filenames,
@@ -24,6 +25,15 @@ from core.rag_retrieval import (
 _embedding_model = None
 _rag_collection = None
 _backend_checked = False
+
+
+def reset_rag_backend():
+    """RAG 백엔드 캐시를 초기화해 다음 질의 시 최신 벡터 DB를 다시 로드합니다."""
+    global _embedding_model, _rag_collection, _backend_checked
+    _embedding_model = None
+    _rag_collection = None
+    _backend_checked = False
+    clear_indexed_filenames_cache()
 
 
 def configure_cache_environment(hf_cache_dir: str, offline: bool = False):

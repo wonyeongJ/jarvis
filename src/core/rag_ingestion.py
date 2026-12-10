@@ -10,16 +10,14 @@ import os
 import re
 from pathlib import Path
 
-import chromadb
 import docx
 import pdfplumber
 from pptx import Presentation
-from sentence_transformers import SentenceTransformer
 
 from core.settings import get_rag_collection_name, get_rag_embedding_model
 
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".pptx"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".pptx", ".txt", ".md"}
 HEADING_PATTERN = re.compile(r"^(제\s*\d+\s*조|\d+\s*[\.\)]|[0-9]+\s+[가-힣A-Za-z].*)")
 MAX_CHUNK_LENGTH = 900
 MIN_CHUNK_LENGTH = 180
@@ -49,10 +47,30 @@ def read_pdf(path: Path) -> str:
 
 
 def read_docx(path: Path) -> str:
-    """DOCX 문서의 문단 텍스트를 읽습니다."""
+    """DOCX 문서의 문단과 표 텍스트를 모두 읽습니다."""
     document = docx.Document(path)
-    paragraphs = [paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()]
-    return normalize_text("\n\n".join(paragraphs))
+    parts = [paragraph.text.strip() for paragraph in document.paragraphs if paragraph.text.strip()]
+    for table in document.tables:
+        table_rows = []
+        for row in table.rows:
+            cells = [" ".join(cell.text.split()) for cell in row.cells]
+            if any(cells):
+                table_rows.append(" | ".join(cells))
+        if table_rows:
+            parts.append("\n".join(table_rows))
+    return normalize_text("\n\n".join(parts))
+
+
+def read_plain_text(path: Path) -> str:
+    """TXT, MD 일반 텍스트 문서를 인코딩 폴백으로 읽습니다."""
+    for encoding in ("utf-8", "cp949", "utf-16"):
+        try:
+            with open(path, "r", encoding=encoding) as f:
+                return normalize_text(f.read())
+        except UnicodeDecodeError:
+            continue
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return normalize_text(f.read())
 
 
 def read_pptx(path: Path) -> str:
@@ -79,6 +97,8 @@ def read_document_text(path: Path) -> str:
         return read_docx(path)
     if extension == ".pptx":
         return read_pptx(path)
+    if extension in (".txt", ".md"):
+        return read_plain_text(path)
     raise ValueError(f"지원하지 않는 문서 형식입니다: {path.name}")
 
 
@@ -180,11 +200,15 @@ def build_file_signature(path: Path):
 
 def create_embedding_model(cache_dir: str):
     """임베딩 모델을 공통 옵션으로 생성합니다."""
+    from sentence_transformers import SentenceTransformer
+
     return SentenceTransformer(MODEL_NAME, cache_folder=cache_dir)
 
 
 def create_collection(vector_db_dir: str):
     """Jarvis 문서 컬렉션을 열거나 생성합니다."""
+    import chromadb
+
     client = chromadb.PersistentClient(path=vector_db_dir)
     return client.get_or_create_collection(name=get_rag_collection_name(), metadata={"hnsw:space": "cosine"})
 

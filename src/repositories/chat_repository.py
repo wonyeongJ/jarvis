@@ -57,8 +57,11 @@ class ChatRepository:
             "updated": datetime.datetime.now().isoformat(),
         }
 
-        with open(self._chat_path(chat_id), "w", encoding="utf-8") as file:
+        path = self._chat_path(chat_id)
+        tmp_path = f"{path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as file:
             json.dump(data, file, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, path)
 
         return data
 

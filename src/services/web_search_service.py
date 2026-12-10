@@ -363,8 +363,6 @@ def _build_weather_queries(query):
             deduped.append(normalized)
     return deduped
 
-    return deduped
-
 
 def search_naver_direct(query):
     """Scrape Naver mobile search results for weather or stock widgets."""

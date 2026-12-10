@@ -12,21 +12,25 @@ import threading
 import warnings
 
 from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPixmap
+from PyQt5.QtGui import QColor, QFont, QIcon, QPixmap
 from PyQt5.QtWidgets import (
+    QAction,
     QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QSystemTrayIcon,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -50,12 +54,14 @@ from core.settings import (
 from core.request_routing import classify_user_request, looks_like_error_report
 from repositories.chat_repository import ChatRepository, DEFAULT_CHAT_TITLE, make_title
 from services.file_action_service import copy_path_to_desktop, move_path_to_recycle_bin
-from services.search_facade import get_everything_status, launch_everything, warm_up_rag_backend
+from services.schedule_service import pop_due_schedules
+from services.search_facade import get_everything_status, launch_everything, reload_rag_backend, warm_up_rag_backend
 from ui.styles import (
     APP_TOOLTIP_STYLE,
     CHAT_LIST_STYLE,
     CHAT_PANEL_STYLE,
     CHAT_SCROLL_AREA_STYLE,
+    CHAT_SEARCH_INPUT_STYLE,
     DANGER_OUTLINE_BUTTON_STYLE,
     HEADER_STYLE,
     HOME_BUTTON_STYLE,
@@ -68,6 +74,7 @@ from ui.styles import (
     SIDEBAR_PANEL_STYLE,
     STATUS_BADGE_IDLE_STYLE,
     STATUS_BADGE_READY_STYLE,
+    STOP_BUTTON_STYLE,
     TITLE_LABEL_STYLE,
     TRANSPARENT_BACKGROUND_STYLE,
     VERTICAL_DIVIDER_STYLE,
@@ -96,8 +103,9 @@ SYSTEM_PROMPT = """당신은 세계 최고 수준의 한국어 AI 어시스턴�
 - 이전 대화 맥락을 끝까지 기억하며, 마스터의 의도가 모호할 때는 섣불리 추측하지 말고 정확히 되물어 확인합니다.
 
 [정직성 및 도구 활용 원칙]
-- 실시간 정보(주가, 날씨, 뉴스, 환율), 사내 규정/문서(RAG), PC 파일 검색 및 읽기가 필요하면 사용 가능한 도구를 적극 호출합니다.
-- 복합 요청(예: 파일 검색 후 내용 요약)은 여러 도구를 순차적으로 호출해 해결할 수 있습니다.
+- 실시간 정보(주가, 날씨, 뉴스, 환율), 사내 규정/문서(RAG), PC 파일 검색 및 읽기, 일정 관리(`add_schedule`, `list_schedules`, `delete_schedule`), 프로젝트 폴더 분석(`analyze_project_folder`)이 필요하면 사용 가능한 도구를 적극 호출합니다.
+- 일정을 등록할 때는 반드시 `[현재 시각: ...]`을 기준으로 정확한 `YYYY-MM-DD HH:MM` 형식을 계산해 `add_schedule`에 전달하세요.
+- 복합 요청(예: 파일 검색 후 내용 요약 및 일정 등록)은 여러 도구를 순차적으로 호출해 해결할 수 있습니다.
 - **절대 금지**: 요청받은 종목·지역·날짜의 데이터를 찾지 못했을 때 다른 대상(예: 삼성중공업 질문에 삼성전자, 특정 지역 질문에 서울)으로 몰래 대체하거나 수치를 지어내지 마세요.
 - 도구가 오류나 빈 결과를 반환하면 무엇을 조회했고 왜 찾지 못했는지 솔직하게 설명하세요.
 - 검색 결과의 URL이나 존재하지 않는 링크를 임의로 생성하지 마세요. 로컬 파일 목록은 UI 카드에 이미 표시되므로 필요한 경우 핵심 파일이나 요약만 안내하세요.
@@ -125,12 +133,13 @@ class RagReindexWorker(QThread):
     finished_status = pyqtSignal(bool, str)
 
     def run(self):
-        """documents 폴더 기준으로 벡터 DB를 다시 생성합니다."""
+        """documents 폴더 기준으로 벡터 DB를 다시 생성하고 라이브 캐시를 갱신합니다."""
         try:
             from rag.ingest import rebuild_vector_db
 
-            rebuild_vector_db()
-            self.finished_status.emit(True, "재색인이 완료되었습니다.")
+            files_count, chunks_count = rebuild_vector_db()
+            reload_rag_backend()
+            self.finished_status.emit(True, f"완료 ({files_count}개 문서, {chunks_count}개 청크)")
         except Exception as error:
             self.finished_status.emit(False, f"재색인 실패: {str(error)[:40]}")
 
@@ -152,12 +161,14 @@ class JarvisMainWindow(QMainWindow):
         self.stream_state = ChatStreamState()
         self.response_worker = None
         self.reindex_worker = None
+        self.tray_icon = None
         self._last_chat_files = set()
         self._stream_flush_timer = QTimer(self)
         self._stream_flush_timer.timeout.connect(self._flush_stream_update)
         self._stream_render_count = 0
 
         self._build_ui()
+        self._init_system_tray()
         self.reload_chat_list()
 
         threading.Thread(target=launch_everything, daemon=True).start()
@@ -174,7 +185,61 @@ class JarvisMainWindow(QMainWindow):
         self.chat_list_watcher_timer.timeout.connect(self._reload_chat_list_if_files_changed)
         self.chat_list_watcher_timer.start(5000)
 
+        self.schedule_timer = QTimer(self)
+        self.schedule_timer.timeout.connect(self._check_due_schedules)
+        self.schedule_timer.start(30000)
+        QTimer.singleShot(2500, self._check_due_schedules)
+
         self.start_new_chat()
+
+    def _init_system_tray(self):
+        """Windows 일정 푸시 알림용 시스템 트레이 아이콘을 초기화합니다."""
+        try:
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                return
+            icon_path = resource_path("images/pngegg.png")
+            if not os.path.exists(icon_path):
+                icon_path = resource_path("images/jarvis_icon.jpg")
+            icon = QIcon(icon_path) if os.path.exists(icon_path) else self.windowIcon()
+            tray = QSystemTrayIcon(icon, self)
+            tray.setToolTip("Jarvis AI 비서")
+            menu = QMenu(self)
+            action_show = QAction("Jarvis 열기", self)
+            action_show.triggered.connect(self._bring_to_front)
+            action_quit = QAction("종료", self)
+            action_quit.triggered.connect(self.close)
+            menu.addAction(action_show)
+            menu.addAction(action_quit)
+            tray.setContextMenu(menu)
+            tray.activated.connect(self._on_tray_activated)
+            tray.show()
+            self.tray_icon = tray
+        except Exception:
+            self.tray_icon = None
+
+    def _bring_to_front(self):
+        """창을 활성화해 전면으로 가져옵니다."""
+        self.showNormal()
+        self.activateWindow()
+        self.raise_()
+
+    def _on_tray_activated(self, reason):
+        """트레이 아이콘 더블클릭/클릭 시 창을 엽니다."""
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._bring_to_front()
+
+    def _check_due_schedules(self):
+        """도래한 일정을 확인해 Windows 푸시 알림을 띄웁니다."""
+        try:
+            due_items = pop_due_schedules()
+        except Exception:
+            return
+        for item in due_items:
+            body = f"{item['title']} ({item['due_at']})"
+            if item.get("memo"):
+                body += f"\n{item['memo']}"
+            if self.tray_icon and self.tray_icon.isVisible():
+                self.tray_icon.showMessage("⏰ Jarvis 일정 알림", body, QSystemTrayIcon.Information, 10000)
 
     def _update_everything_status(self):
         """Poll Everything availability safely."""
@@ -306,6 +371,13 @@ class JarvisMainWindow(QMainWindow):
         list_label = QLabel("채팅 목록")
         list_label.setStyleSheet(SECTION_LABEL_STYLE)
         sidebar_layout.addWidget(list_label)
+
+        self.chat_search_input = QLineEdit()
+        self.chat_search_input.setPlaceholderText("🔍 대화 검색...")
+        self.chat_search_input.setClearButtonEnabled(True)
+        self.chat_search_input.setStyleSheet(CHAT_SEARCH_INPUT_STYLE)
+        self.chat_search_input.textChanged.connect(self._filter_chat_list)
+        sidebar_layout.addWidget(self.chat_search_input)
 
         self.chat_list = QListWidget()
         self.chat_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -513,6 +585,14 @@ class JarvisMainWindow(QMainWindow):
         self.input.submit.connect(self.handle_send_message)
         input_layout.addWidget(self.input, 1)
 
+        self.stop_button = QPushButton("⏹ 중지")
+        self.stop_button.setCursor(Qt.PointingHandCursor)
+        self.stop_button.setStyleSheet(STOP_BUTTON_STYLE)
+        self.stop_button.setToolTip("현재 응답 생성을 중지합니다.")
+        self.stop_button.clicked.connect(self._stop_current_response)
+        self.stop_button.hide()
+        input_layout.addWidget(self.stop_button, 0)
+
         self.home_button = QPushButton("📊 대시보드")
         self.home_button.setCursor(Qt.PointingHandCursor)
         self.home_button.setStyleSheet(HOME_BUTTON_STYLE)
@@ -651,7 +731,36 @@ class JarvisMainWindow(QMainWindow):
         self.response_worker.pc_result.connect(self.handle_pc_search_results)
         self.response_worker.pc_failed.connect(self.handle_pc_search_failure)
         self.response_worker.file_action.connect(self.handle_file_action_request)
+        self.stop_button.show()
         self.response_worker.start()
+
+    def _is_active_worker(self) -> bool:
+        """시그널을 보낸 워커가 현재 유효하고 취소되지 않았는지 확인합니다."""
+        sender = self.sender()
+        if sender is not None and sender is not self.response_worker:
+            return False
+        if not self.response_worker or getattr(self.response_worker, "_cancelled", False):
+            return False
+        return True
+
+    def _stop_current_response(self):
+        """진행 중인 응답 생성을 즉시 중단하고 입력창을 복구합니다."""
+        if self.response_worker:
+            self.response_worker.cancel()
+        self._stream_flush_timer.stop()
+        partial_text = (self.stream_state.text or "").strip()
+        if self.stream_state.bubble:
+            if partial_text and not self.stream_state.bubble.property("temp") or (partial_text and self.stream_state.displayed_text):
+                stopped_text = f"{partial_text}\n\n_(응답 생성이 중지되었습니다.)_"
+                self.stream_state.render_to_bubble(stopped_text)
+                self.stream_state.reset_stream()
+                self.chat_session.append_assistant_message(stopped_text)
+                self.save_current_chat()
+            else:
+                self._remove_pending_status_bubble()
+        else:
+            self._remove_pending_status_bubble()
+        self._restore_input_ready_state()
 
     def _remove_pending_status_bubble(self):
         """Remove the pending status bubble and reset stream state."""
@@ -667,6 +776,7 @@ class JarvisMainWindow(QMainWindow):
 
     def _restore_input_ready_state(self):
         """Restore the input area after a response finishes."""
+        self.stop_button.hide()
         self.input.setEnabled(True)
         self.input.setFocus()
 
@@ -713,6 +823,8 @@ class JarvisMainWindow(QMainWindow):
 
     def handle_stream_token(self, token):
         """Buffer stream tokens and start typing timer."""
+        if not self._is_active_worker():
+            return
         if not self.stream_state.bubble:
             bubble = self._append_temporary_assistant_bubble("")
             self.stream_state.start_stream(bubble)
@@ -729,6 +841,8 @@ class JarvisMainWindow(QMainWindow):
 
     def handle_search_status(self, message):
         """Show a temporary search status bubble."""
+        if not self._is_active_worker():
+            return
         # 이미 상태 말풍선이 있으면 새로 만들지 않고 텍스트만 갱신(깜빡임 방지)
         if self.stream_state.bubble:
             self.stream_state.render_to_bubble(message)
@@ -737,6 +851,8 @@ class JarvisMainWindow(QMainWindow):
 
     def handle_pc_search_results(self, items):
         """Render PC search results as a result bubble."""
+        if not self._is_active_worker():
+            return
         is_worker_running = bool(
             getattr(self, "response_worker", None) and self.response_worker.isRunning()
         )
@@ -758,6 +874,8 @@ class JarvisMainWindow(QMainWindow):
 
     def handle_pc_search_failure(self, message):
         """Show a normal assistant message for PC search failure."""
+        if not self._is_active_worker():
+            return
         self._remove_pending_status_bubble()
         self.append_assistant_message(message)
         self._restore_input_ready_state()
@@ -811,6 +929,8 @@ class JarvisMainWindow(QMainWindow):
 
     def handle_response_finished(self, response):
         """AI가 답변 생성을 완료하면, 남은 타이핑 과정을 생략하고 즉시 전체 내용을 노출합니다."""
+        if not self._is_active_worker():
+            return
         self.stream_state.text = response
         self._finalize_stream_render()
 
@@ -912,11 +1032,22 @@ class JarvisMainWindow(QMainWindow):
             self.chat_list.addItem(item)
             if data["id"] == self.chat_session.current_chat_id:
                 item.setSelected(True)
-                item.setBackground(QColor("#404249"))
-                item.setForeground(QColor("#FFFFFF"))
+                item.setBackground(QColor("#262421"))
+                item.setForeground(QColor("#FEF3C7"))
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
+        self._filter_chat_list()
+
+    def _filter_chat_list(self, _text=None):
+        """사이드바 대화 검색 입력어에 맞게 채팅 목록을 실시간 필터링합니다."""
+        query = (self.chat_search_input.text() if hasattr(self, "chat_search_input") else "").strip().lower()
+        for index in range(self.chat_list.count()):
+            item = self.chat_list.item(index)
+            if not item:
+                continue
+            title = (item.data(Qt.UserRole + 1) or item.text() or "").lower()
+            item.setHidden(bool(query) and query not in title)
 
     def load_selected_chat(self, item):
         """Load the selected chat back into the UI."""
@@ -966,18 +1097,22 @@ class JarvisMainWindow(QMainWindow):
             self.reload_chat_list()
 
     def closeEvent(self, event):
-        """창 종료 시 타이머, 진행 중인 워커, 현재 대화를 안전하게 정리합니다."""
+        """창 종료 시 타이머, 진행 중인 워커, 트레이 아이콘, 현재 대화를 안전하게 정리합니다."""
         self.everything_timer.stop()
         self.chat_list_watcher_timer.stop()
+        self.schedule_timer.stop()
         self._stream_flush_timer.stop()
         if self.chat_session.has_messages():
             self.save_current_chat()
         if self.response_worker and self.response_worker.isRunning():
+            self.response_worker.cancel()
             self.response_worker.quit()
             self.response_worker.wait(1000)
         if self.reindex_worker and self.reindex_worker.isRunning():
             self.reindex_worker.quit()
             self.reindex_worker.wait(1000)
+        if self.tray_icon:
+            self.tray_icon.hide()
         super().closeEvent(event)
 
 
