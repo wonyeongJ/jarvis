@@ -81,7 +81,6 @@ from ui.styles import (
     VERTICAL_DIVIDER_STYLE,
 )
 from ui.widgets import (
-    ArcReactorWidget,
     AutoExpandingTextEdit,
     BlueprintGridWidget,
     ChatMessageBubble,
@@ -427,8 +426,15 @@ class JarvisMainWindow(QMainWindow):
         card_layout.setContentsMargins(10, 8, 10, 8)
         card_layout.setSpacing(8)
 
-        reactor = ArcReactorWidget(size=30, animate=True)
-        card_layout.addWidget(reactor)
+        icon_path = resource_path("images/pngegg.png")
+        if not os.path.exists(icon_path):
+            icon_path = resource_path("images/jarvis_icon.jpg")
+        if os.path.exists(icon_path):
+            icon_label = QLabel()
+            pixmap = QPixmap(icon_path).scaled(26, 26, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            icon_label.setPixmap(pixmap)
+            icon_label.setStyleSheet("background: transparent; border: none;")
+            card_layout.addWidget(icon_label)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
@@ -437,9 +443,9 @@ class JarvisMainWindow(QMainWindow):
         title_label.setStyleSheet(
             "color: #38BDF8; font-family: Consolas, 'Segoe UI'; font-size: 13px; font-weight: bold; background: transparent; border: none;"
         )
-        sub_label = QLabel("HUD v5.0 // ONLINE")
+        sub_label = QLabel("● ONLINE")
         sub_label.setStyleSheet(
-            "color: #7DD3FC; font-family: Consolas, 'Segoe UI'; font-size: 9px; background: transparent; border: none;"
+            "color: #34D399; font-family: Consolas, 'Segoe UI'; font-size: 9px; font-weight: bold; background: transparent; border: none;"
         )
         text_col.addWidget(title_label)
         text_col.addWidget(sub_label)

@@ -12,7 +12,7 @@ import re
 import markdown2
 from pygments.formatters import HtmlFormatter
 from PyQt5.QtCore import QObject, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrlQuery, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QFont, QPainter, QPen, QPolygonF, QRadialGradient
+from PyQt5.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPen, QPolygonF, QRadialGradient
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -603,15 +603,30 @@ class ChatMessageBubble(QWidget):
 
         if is_user:
             label = QLabel(text)
+            label_font = QFont("Segoe UI")
+            label_font.setPixelSize(14)
+            label.setFont(label_font)
             label.setWordWrap(True)
-            # 사용자 말풍선이 지나치게 세로로 길어지는 것을 방지하기 위해
-            # 최소 폭을 확보하고(너무 좁게 줄바꿈되지 않게), 어시스턴트 말풍선과 비슷한 폭으로 제한합니다.
-            label.setMinimumWidth(320)
-            label.setMaximumWidth(680)
-            label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+            fm = QFontMetrics(label_font)
+            natural_rect = fm.boundingRect(
+                QRect(0, 0, 560, 10000),
+                Qt.TextWordWrap | Qt.TextWrapAnywhere,
+                text,
+            )
+            bubble_w = max(84, min(natural_rect.width() + 44, 620))
+            wrapped_rect = fm.boundingRect(
+                QRect(0, 0, max(40, bubble_w - 36), 10000),
+                Qt.TextWordWrap | Qt.TextWrapAnywhere,
+                text,
+            )
+            bubble_h = max(42, wrapped_rect.height() + 26)
+            label.setFixedWidth(bubble_w)
+            label.setMinimumHeight(bubble_h)
+            label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.MinimumExpanding)
             label.setTextInteractionFlags(Qt.TextSelectableByMouse)
             label.setStyleSheet(USER_MESSAGE_STYLE)
-            row.addWidget(label, 0, Qt.AlignRight)
+            row.addStretch()
+            row.addWidget(label)
             outer.addLayout(row)
 
             time_label = QLabel(time_str)
@@ -785,7 +800,7 @@ class JarvisCoreVisualizer(QFrame):
         """애니메이션 상태, 타이머, 카드 스타일을 초기화합니다."""
         super().__init__(parent)
         self.setObjectName("JarvisCoreCard")
-        self.setFixedHeight(164)
+        self.setFixedHeight(148)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("Jarvis 코어 상태 모니터 (클릭 시 펄스 테스트)")
         self.setStyleSheet(
@@ -1178,13 +1193,10 @@ class HomeDashboardWidget(BlueprintGridWidget):
         top_bar.addWidget(self.reindex_button)
         outer_layout.addLayout(top_bar)
 
-        # 중앙 아크 리액터 히어로
+        # 중앙 타이포그래피 HUD 히어로 (코어 애니메이션은 좌측 하단 단독 표시)
         hero_col = QVBoxLayout()
         hero_col.setAlignment(Qt.AlignCenter)
-        hero_col.setSpacing(8)
-
-        self.reactor_widget = ArcReactorWidget(size=78, animate=True)
-        hero_col.addWidget(self.reactor_widget, alignment=Qt.AlignCenter)
+        hero_col.setSpacing(6)
 
         greeting_title = QLabel("안녕하십니까, 마스터.")
         greeting_title.setAlignment(Qt.AlignCenter)
