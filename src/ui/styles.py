@@ -240,3 +240,43 @@ STOP_BUTTON_STYLE = """
     }
     QPushButton:hover { background: #DC2626; color: white; border-color: #DC2626; }
 """
+
+ICON_TOOL_BUTTON_STYLE = """
+    QPushButton {
+        background: #071020;
+        color: #7DD3FC;
+        border: 1px solid #16325C;
+        border-radius: 8px;
+        padding: 6px 9px;
+        font-size: 13px;
+    }
+    QPushButton:hover { background: #0A182E; border-color: #38BDF8; color: #E0F2FE; }
+    QPushButton:disabled { color: #334155; border-color: #0F2342; }
+"""
+
+ICON_TOOL_ACTIVE_STYLE = """
+    QPushButton {
+        background: #1B2810;
+        color: #FDE68A;
+        border: 1px solid #F59E0B;
+        border-radius: 8px;
+        padding: 6px 9px;
+        font-size: 13px;
+        font-weight: bold;
+    }
+    QPushButton:hover { background: #2D3F14; border-color: #FBBF24; }
+"""
+
+BRIEFING_BUTTON_STYLE = """
+    QPushButton {
+        background: #0A1E36;
+        color: #FDE68A;
+        border: 1px solid #F59E0B;
+        border-radius: 8px;
+        padding: 6px 14px;
+        font-size: 12px;
+        font-weight: bold;
+    }
+    QPushButton:hover { background: #143254; border-color: #FBBF24; color: #FFFFFF; }
+"""
+

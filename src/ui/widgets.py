@@ -4,6 +4,7 @@
 로컬 파일 검색 결과 위젯, 채팅 말풍선을 제공합니다.
 """
 
+import base64
 import datetime
 import math
 import os
@@ -11,8 +12,22 @@ import re
 
 import markdown2
 from pygments.formatters import HtmlFormatter
-from PyQt5.QtCore import QObject, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrlQuery, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPen, QPolygonF, QRadialGradient
+from PyQt5.QtCore import (
+    QBuffer,
+    QIODevice,
+    QObject,
+    QPointF,
+    QRect,
+    QRectF,
+    QRunnable,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+    QUrlQuery,
+    pyqtSignal,
+)
+from PyQt5.QtGui import QColor, QCursor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QPolygonF, QRadialGradient
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -44,6 +59,7 @@ from services.file_action_service import (
 from ui.styles import (
     ASSISTANT_MESSAGE_STYLE,
     BENTO_CARD_STYLE,
+    BRIEFING_BUTTON_STYLE,
     CONTEXT_MENU_STYLE,
     FILE_RESULTS_HEADER_STYLE,
     FILE_RESULTS_LIST_STYLE,
@@ -156,9 +172,10 @@ class MarkdownRenderWorker(QRunnable):
 
 
 class AutoExpandingTextEdit(QTextEdit):
-    """입력 내용에 따라 높이가 늘어나고 코드 붙여넣기를 감싸주는 입력창입니다."""
+    """입력 내용에 따라 높이가 늘어나고 코드·이미지 붙여넣기를 지원하는 입력창입니다."""
 
     submit = pyqtSignal()
+    image_pasted = pyqtSignal(bytes, str)
 
     MIN_H = 46
     MAX_H = 200
@@ -233,7 +250,44 @@ class AutoExpandingTextEdit(QTextEdit):
             self._badge.move(x_pos, y_pos)
 
     def insertFromMimeData(self, source):
-        """코드로 보이는 붙여넣기 내용은 마크다운 코드 블록으로 감쌉니다."""
+        """이미지 또는 코드 붙여넣기를 감지해 적절한 형태로 입력창에 반영합니다."""
+        if source.hasImage():
+            qimg = QImage(source.imageData())
+            if not qimg.isNull():
+                buf = QBuffer()
+                buf.open(QIODevice.WriteOnly)
+                qimg.save(buf, "PNG")
+                raw = bytes(buf.data())
+                buf.close()
+                if raw:
+                    self.image_pasted.emit(raw, "image/png")
+                    return
+
+        if source.hasUrls():
+            ext_mime = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+                ".bmp": "image/bmp",
+                ".gif": "image/gif",
+            }
+            emitted_any = False
+            for qurl in source.urls():
+                if not qurl.isLocalFile():
+                    continue
+                local_path = qurl.toLocalFile()
+                ext = os.path.splitext(local_path)[1].lower()
+                if ext in ext_mime and os.path.isfile(local_path) and os.path.getsize(local_path) <= 10 * 1024 * 1024:
+                    try:
+                        with open(local_path, "rb") as fp:
+                            self.image_pasted.emit(fp.read(), ext_mime[ext])
+                            emitted_any = True
+                    except OSError:
+                        pass
+            if emitted_any:
+                return
+
         if source.hasText():
             pasted = source.text()
             if self._is_code(pasted):
@@ -584,8 +638,8 @@ class FileSearchResultsBubble(QWidget):
 class ChatMessageBubble(QWidget):
     """사용자 또는 어시스턴트 메시지를 보여주는 단일 말풍선입니다."""
 
-    def __init__(self, text, is_user):
-        """좌우 정렬 방식에 맞는 채팅 말풍선을 생성합니다."""
+    def __init__(self, text, is_user, images=None):
+        """좌우 정렬 방식에 맞는 채팅 말풍선(선택적 첨부 이미지 포함)을 생성합니다."""
         super().__init__()
         self.is_user = is_user
         self.text = text
@@ -596,13 +650,37 @@ class ChatMessageBubble(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 4, 10, 4)
-        outer.setSpacing(2)
+        outer.setSpacing(4)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
 
         if is_user:
-            label = QLabel(text)
+            if images:
+                img_row = QHBoxLayout()
+                img_row.setContentsMargins(0, 0, 0, 0)
+                img_row.setSpacing(6)
+                img_row.addStretch()
+                for img in images:
+                    raw_bytes = img.get("bytes") if isinstance(img, dict) else img
+                    if not raw_bytes and isinstance(img, dict) and img.get("data"):
+                        raw_bytes = base64.b64decode(img["data"])
+                    if not raw_bytes:
+                        continue
+                    pix = QPixmap()
+                    if pix.loadFromData(raw_bytes):
+                        scaled = pix.scaled(240, 170, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                        thumb = QLabel()
+                        thumb.setPixmap(scaled)
+                        thumb.setStyleSheet(
+                            "background: #071020; border: 1px solid #38BDF8; "
+                            "border-radius: 10px; padding: 4px;"
+                        )
+                        img_row.addWidget(thumb)
+                outer.addLayout(img_row)
+
+            display_text = text.strip() if text and text.strip() else "(이미지 첨부)"
+            label = QLabel(display_text)
             label_font = QFont("Segoe UI")
             label_font.setPixelSize(14)
             label.setFont(label_font)
@@ -611,13 +689,13 @@ class ChatMessageBubble(QWidget):
             natural_rect = fm.boundingRect(
                 QRect(0, 0, 560, 10000),
                 Qt.TextWordWrap | Qt.TextWrapAnywhere,
-                text,
+                display_text,
             )
             bubble_w = max(84, min(natural_rect.width() + 44, 620))
             wrapped_rect = fm.boundingRect(
                 QRect(0, 0, max(40, bubble_w - 36), 10000),
                 Qt.TextWordWrap | Qt.TextWrapAnywhere,
-                text,
+                display_text,
             )
             bubble_h = max(42, wrapped_rect.height() + 26)
             label.setFixedWidth(bubble_w)
@@ -1169,9 +1247,10 @@ class HomeDashboardWidget(BlueprintGridWidget):
 
     card_selected = pyqtSignal(str)
     reindex_requested = pyqtSignal()
+    briefing_requested = pyqtSignal()
 
     def __init__(self, parent=None):
-        """아크 리액터 히어로, 텔레메트리 스트립, RAG 재색인 버튼, 4대 HUD 카드를 배치합니다."""
+        """아크 리액터 히어로, 텔레메트리 스트립, 브리핑/재색인 버튼, 4대 HUD 카드를 배치합니다."""
         super().__init__(parent)
 
         outer_layout = QVBoxLayout(self)
@@ -1179,12 +1258,19 @@ class HomeDashboardWidget(BlueprintGridWidget):
         outer_layout.setSpacing(18)
         outer_layout.addStretch(1)
 
-        # 상단 우측 RAG 재색인 바
+        # 상단 우측 오늘의 브리핑 + RAG 재색인 바
         top_bar = QHBoxLayout()
+        top_bar.setSpacing(8)
         top_bar.addStretch()
         self.reindex_status_label = QLabel("")
         self.reindex_status_label.setStyleSheet("color: #7DD3FC; font-size: 11px; background: transparent;")
         top_bar.addWidget(self.reindex_status_label)
+
+        self.briefing_button = QPushButton("☀️ 오늘의 브리핑")
+        self.briefing_button.setCursor(Qt.PointingHandCursor)
+        self.briefing_button.setStyleSheet(BRIEFING_BUTTON_STYLE)
+        self.briefing_button.clicked.connect(self.briefing_requested.emit)
+        top_bar.addWidget(self.briefing_button)
 
         self.reindex_button = QPushButton("🔄 RAG 재색인")
         self.reindex_button.setCursor(Qt.PointingHandCursor)

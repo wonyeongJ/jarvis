@@ -5,8 +5,10 @@ window can reuse the same behavior.
 """
 
 import os
+import re
 import shutil
 import subprocess
+import webbrowser
 from pathlib import Path
 
 MAX_READABLE_FILE_BYTES = 20 * 1024 * 1024
@@ -117,3 +119,67 @@ def move_path_to_recycle_bin(path):
             creationflags=subprocess.CREATE_NO_WINDOW,
             check=True,
         )
+
+
+SAFE_TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".py", ".sql", ".html", ".log"}
+SAFE_APP_ALLOWLIST = {
+    "notepad": "notepad.exe",
+    "메모장": "notepad.exe",
+    "calc": "calc.exe",
+    "계산기": "calc.exe",
+    "explorer": "explorer.exe",
+    "탐색기": "explorer.exe",
+    "mspaint": "mspaint.exe",
+    "그림판": "mspaint.exe",
+}
+
+
+def save_text_to_user_file(filename: str, content: str, location: str = "desktop") -> str:
+    """Save text content safely to the user's Desktop or Documents folder."""
+    raw_name = os.path.basename((filename or "").strip())
+    clean_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw_name).strip(" .")
+    if not clean_name:
+        clean_name = "jarvis_note.txt"
+
+    stem, ext = os.path.splitext(clean_name)
+    if ext.lower() not in SAFE_TEXT_EXTENSIONS:
+        clean_name = f"{clean_name}.txt" if not ext else f"{stem}.txt"
+
+    loc = (location or "desktop").strip().lower()
+    folder_name = "Documents" if loc in {"documents", "doc", "문서"} else "Desktop"
+    target_dir = Path.home() / folder_name
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    stem, ext = os.path.splitext(clean_name)
+    candidate = target_dir / clean_name
+    counter = 1
+    while candidate.exists():
+        candidate = target_dir / f"{stem} ({counter}){ext}"
+        counter += 1
+
+    candidate.write_text(content or "", encoding="utf-8")
+    return str(candidate)
+
+
+def open_url_or_safe_app(target: str) -> str:
+    """Open an http(s) URL in the default browser or launch an allowlisted Windows utility."""
+    raw = (target or "").strip()
+    if not raw:
+        raise ValueError("열 대상 URL 또는 앱 이름이 비어 있습니다.")
+
+    lowered = raw.lower()
+    if lowered.startswith(("http://", "https://")):
+        opened = webbrowser.open(raw)
+        if not opened:
+            os.startfile(raw)  # type: ignore[attr-defined]
+        return f"브라우저에서 URL을 열었습니다: {raw}"
+
+    if lowered in SAFE_APP_ALLOWLIST:
+        exe = SAFE_APP_ALLOWLIST[lowered]
+        subprocess.Popen([exe], creationflags=subprocess.CREATE_NO_WINDOW)
+        return f"응용 프로그램을 실행했습니다: {exe}"
+
+    raise ValueError(
+        "보안상 http(s) URL 또는 허용된 기본 앱(notepad, calc, explorer, mspaint)만 실행할 수 있습니다."
+    )
+

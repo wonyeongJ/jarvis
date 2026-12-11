@@ -4,6 +4,7 @@
 Ollama 응답을 스트리밍 형태로 UI 에 전달합니다.
 """
 
+import base64
 import datetime
 import json
 import re
@@ -18,7 +19,17 @@ from core.settings import (
     get_ollama_think_enabled,
 )
 from core.request_routing import classify_user_request, summarize_project_folder
-from services.file_action_service import read_local_file_text
+from services.file_action_service import (
+    open_url_or_safe_app,
+    read_local_file_text,
+    save_text_to_user_file,
+)
+from services.memory_service import (
+    forget_fact,
+    format_memories_for_prompt,
+    list_memories,
+    remember_fact,
+)
 from services.schedule_service import add_schedule, delete_schedule, list_schedules
 from services.search_facade import (
     is_everything_available,
@@ -166,7 +177,119 @@ GEMINI_TOOL_DECLARATIONS = [
             "required": ["folder_path"],
         },
     },
+    {
+        "name": "remember_fact",
+        "description": "사용자의 선호도, 작업 환경, 호칭, 중요한 사실 등을 장기 기억에 영구 저장합니다. ('기억해줘', '앞으로 ~해줘' 요청 시 사용)",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "fact": {"type": "STRING", "description": "저장할 핵심 사실 문장 (예: '관심 종목은 삼성전자와 SK하이닉스')"},
+                "category": {"type": "STRING", "description": "분류 ('preference', 'work', 'profile', 'general')"},
+            },
+            "required": ["fact"],
+        },
+    },
+    {
+        "name": "list_memories",
+        "description": "지금까지 장기 기억에 저장된 사용자 정보 및 선호도 목록을 조회합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {"type": "STRING", "description": "필터링할 분류 (비우면 전체 조회)"}
+            },
+        },
+    },
+    {
+        "name": "forget_fact",
+        "description": "장기 기억에 저장된 특정 사실을 키워드나 ID로 삭제합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "keyword_or_id": {"type": "STRING", "description": "삭제할 기억의 키워드 또는 ID"}
+            },
+            "required": ["keyword_or_id"],
+        },
+    },
+    {
+        "name": "save_text_to_file",
+        "description": "생성한 요약본, 회의록, 보고서, 코드, SQL 등을 사용자의 바탕화면(desktop)이나 문서(documents) 폴더의 텍스트 파일로 저장합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "filename": {"type": "STRING", "description": "저장할 파일명 (예: 'summary.md', 'query.sql')"},
+                "content": {"type": "STRING", "description": "파일에 저장할 전체 내용"},
+                "location": {"type": "STRING", "description": "저장 위치 ('desktop' 또는 'documents', 기본 'desktop')"},
+            },
+            "required": ["filename", "content"],
+        },
+    },
+    {
+        "name": "read_clipboard",
+        "description": "사용자가 현재 Windows 클립보드에 복사해 둔 텍스트(오류 로그, SQL, 문장 등)를 읽어옵니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        },
+    },
+    {
+        "name": "open_url_or_app",
+        "description": "사용자가 요청한 웹 URL(http/https)을 브라우저로 열거나 안전한 기본 Windows 앱(notepad, calc, explorer, mspaint)을 실행합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "target": {"type": "STRING", "description": "열 URL (https://...) 또는 앱 이름 ('notepad', 'calc', 'explorer', 'mspaint')"}
+            },
+            "required": ["target"],
+        },
+    },
 ]
+
+
+def _convert_schema_to_ollama(schema: dict) -> dict:
+    """Convert Gemini UPPERCASE schema types into standard lowercase JSON Schema for Ollama."""
+    if not isinstance(schema, dict):
+        return schema
+    converted = {}
+    for k, v in schema.items():
+        if k == "type" and isinstance(v, str):
+            converted[k] = v.lower()
+        elif isinstance(v, dict):
+            converted[k] = _convert_schema_to_ollama(v)
+        elif isinstance(v, list):
+            converted[k] = [_convert_schema_to_ollama(item) for item in v]
+        else:
+            converted[k] = v
+    return converted
+
+
+OLLAMA_TOOL_DECLARATIONS = [
+    {
+        "type": "function",
+        "function": {
+            "name": decl["name"],
+            "description": decl["description"],
+            "parameters": _convert_schema_to_ollama(decl.get("parameters", {"type": "OBJECT", "properties": {}})),
+        },
+    }
+    for decl in GEMINI_TOOL_DECLARATIONS
+]
+
+OLLAMA_TOOL_CAPABLE_PREFIXES = ("qwen3", "qwen2.5", "gemma4", "llama3.1", "llama3.2", "mistral")
+
+
+def _normalize_attached_images(raw_images) -> list:
+    """Normalize image attachments into dicts of {'mime_type': str, 'data': base64_str}."""
+    normalized = []
+    for item in raw_images or []:
+        if not isinstance(item, dict):
+            continue
+        mime = str(item.get("mime_type") or "image/png")
+        if item.get("data"):
+            normalized.append({"mime_type": mime, "data": str(item["data"])})
+        elif item.get("bytes"):
+            encoded = base64.b64encode(item["bytes"]).decode("ascii")
+            normalized.append({"mime_type": mime, "data": encoded})
+    return normalized
 
 
 class ChatResponseWorker(QThread):
@@ -179,16 +302,30 @@ class ChatResponseWorker(QThread):
     pc_failed = pyqtSignal(str)
     file_action = pyqtSignal(str, str)
 
-    def __init__(self, history, provider, model_name, system_prompt):
-        """대화 이력과 모델 설정을 보관합니다."""
+    def __init__(self, history, provider, model_name, system_prompt, attached_images=None, clipboard_text=""):
+        """대화 이력과 모델, 첨부 이미지 및 클립보드 문맥을 보관합니다."""
         super().__init__()
         self.history = history
         self.provider = provider
         self.model_name = model_name
         self.system_prompt = system_prompt
+        self.attached_images = _normalize_attached_images(attached_images)
+        self.clipboard_text = clipboard_text or ""
         self.regex_mode = False
         self._collected_pc_items = []
         self._cancelled = False
+
+    def _effective_system_prompt(self) -> str:
+        """Return system prompt enriched with persistent long-term user memories."""
+        mem_block = format_memories_for_prompt()
+        if not mem_block:
+            return self.system_prompt
+        return f"{self.system_prompt}\n\n{mem_block}"
+
+    def _supports_ollama_tools(self) -> bool:
+        """Check whether the configured Ollama model supports native tool calling."""
+        lowered = (self.model_name or "").lower()
+        return lowered.startswith(OLLAMA_TOOL_CAPABLE_PREFIXES)
 
     def cancel(self):
         """사용자가 응답 중지를 요청했을 때 워커를 안전하게 중단 표시합니다."""
@@ -215,10 +352,24 @@ class ChatResponseWorker(QThread):
                 self.finished.emit(file_command_result)
             return
 
-        # Gemini 모드에서는 Tool Calling 기반 하이브리드 에이전트 루프로 처리
+        # Gemini 모드에서는 Tool Calling + 멀티모달 하이브리드 에이전트 루프로 처리
         if self.provider == "gemini":
             self.regex_mode = (request_type == "regex")
             if self._run_gemini_agent_loop(last_user_message, now_str):
+                return
+
+        # Ollama 모드에서는 주식/PC 직접 경로가 아닌 경우 Native Tool Calling 루프 우선 시도
+        direct_fast_route = (
+            not self.attached_images
+            and (
+                is_stock_price_query(last_user_message)
+                or is_stock_analysis_query(last_user_message)
+                or request_type == "pc"
+            )
+        )
+        if self.provider == "ollama" and not direct_fast_route and self._supports_ollama_tools():
+            self.regex_mode = (request_type == "regex")
+            if self._run_ollama_agent_loop(last_user_message, now_str):
                 return
 
         # 검색이 필요한 요청일 때만 검색어를 정제해 불필요한 LLM 호출 방지
@@ -569,6 +720,56 @@ class ChatResponseWorker(QThread):
                 return f"ERROR: 유효한 폴더 경로가 아닙니다 ({folder_path})."
             return self._truncate_text(summary, MAX_SEARCH_RESULT_CHARS)
 
+        if name == "remember_fact":
+            fact = str(args.get("fact", "")).strip()
+            category = str(args.get("category", "general")).strip() or "general"
+            self.search_status.emit("🧠 장기 기억에 저장하는 중입니다...")
+            try:
+                item = remember_fact(fact, category=category)
+                return f"MEMORY_SAVED: id={item['id']}, category={item['category']}, fact={item['fact']}"
+            except Exception as exc:
+                return f"ERROR: {exc}"
+
+        if name == "list_memories":
+            category = str(args.get("category", "")).strip()
+            self.search_status.emit("🧠 장기 기억을 조회하는 중입니다...")
+            items = list_memories(category=category)
+            if not items:
+                return "EMPTY: 저장된 장기 기억이 없습니다."
+            lines = [f"- id={it['id']} | ({it['category']}) {it['fact']}" for it in items]
+            return "MEMORIES:\n" + "\n".join(lines)
+
+        if name == "forget_fact":
+            keyword_or_id = str(args.get("keyword_or_id", "")).strip()
+            self.search_status.emit("🧠 장기 기억을 정리하는 중입니다...")
+            removed = forget_fact(keyword_or_id)
+            return f"MEMORY_DELETED: count={removed}"
+
+        if name == "save_text_to_file":
+            filename = str(args.get("filename", "")).strip()
+            content = str(args.get("content", ""))
+            location = str(args.get("location", "desktop")).strip() or "desktop"
+            self.search_status.emit(f"💾 '{filename or 'jarvis_note.txt'}' 파일로 저장하는 중입니다...")
+            try:
+                saved_path = save_text_to_user_file(filename, content, location=location)
+                return f"FILE_SAVED: {saved_path}"
+            except Exception as exc:
+                return f"ERROR: {exc}"
+
+        if name == "read_clipboard":
+            self.search_status.emit("📋 클립보드 내용을 읽는 중입니다...")
+            if not self.clipboard_text.strip():
+                return "EMPTY: 현재 클립보드에 텍스트가 비어 있습니다."
+            return self._truncate_text(self.clipboard_text, MAX_SEARCH_RESULT_CHARS)
+
+        if name == "open_url_or_app":
+            target = str(args.get("target", "")).strip()
+            self.search_status.emit(f"🚀 '{target}' 실행 중입니다...")
+            try:
+                return open_url_or_safe_app(target)
+            except Exception as exc:
+                return f"ERROR: {exc}"
+
         return f"ERROR: 알 수 없는 도구입니다 ({name})."
 
     def _run_gemini_agent_loop(self, last_user_message: str, now_str: str) -> bool:
@@ -587,12 +788,18 @@ class ChatResponseWorker(QThread):
             gemini_role = "user" if msg["role"] == "user" else "model"
             gemini_contents.append({"role": gemini_role, "parts": [{"text": msg["content"]}]})
 
+        prompt_text = last_user_message.strip() if last_user_message else "첨부된 이미지를 분석해 주세요."
+        user_parts = [{"text": f"[현재 시각: {now_str}]\n{prompt_text}"}]
+        for img in self.attached_images:
+            user_parts.append({"inlineData": {"mimeType": img["mime_type"], "data": img["data"]}})
+
         gemini_contents.append({
             "role": "user",
-            "parts": [{"text": f"[현재 시각: {now_str}]\n{last_user_message}"}],
+            "parts": user_parts,
         })
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent?key={api_key}"
+        effective_prompt = self._effective_system_prompt()
 
         try:
             for step in range(MAX_TOOL_STEPS + 1):
@@ -600,7 +807,7 @@ class ChatResponseWorker(QThread):
                     return True
                 payload = {
                     "contents": gemini_contents,
-                    "systemInstruction": {"parts": [{"text": self.system_prompt}]},
+                    "systemInstruction": {"parts": [{"text": effective_prompt}]},
                     "generationConfig": {"temperature": 0.4},
                 }
                 if step < MAX_TOOL_STEPS:
@@ -664,6 +871,83 @@ class ChatResponseWorker(QThread):
             self.model_name = get_ollama_model_name()
             self._collected_pc_items = []
             return False
+
+    def _run_ollama_agent_loop(self, last_user_message: str, now_str: str) -> bool:
+        """Run Ollama Native Tool Calling loop for supported local models, returning False to fallback on 400."""
+        prompt_text = last_user_message.strip() if last_user_message else "첨부된 이미지를 분석해 주세요."
+        ollama_messages = [{"role": "system", "content": self._effective_system_prompt()}]
+        ollama_messages.extend(self._get_recent_history_messages())
+        user_msg = {"role": "user", "content": f"[현재 시각: {now_str}]\n{prompt_text}"}
+        if self.attached_images:
+            user_msg["images"] = [img["data"] for img in self.attached_images]
+        ollama_messages.append(user_msg)
+
+        for step in range(MAX_TOOL_STEPS + 1):
+            if self._cancelled:
+                return True
+            payload = self._build_ollama_payload(ollama_messages, stream=False)
+            if step < MAX_TOOL_STEPS:
+                payload["tools"] = OLLAMA_TOOL_DECLARATIONS
+
+            try:
+                response = requests.post(
+                    "http://localhost:11434/api/chat",
+                    json=payload,
+                    timeout=120,
+                    stream=False,
+                )
+                if response.status_code == 400 and "think" in payload:
+                    payload_no_think = {k: v for k, v in payload.items() if k != "think"}
+                    response = requests.post(
+                        "http://localhost:11434/api/chat",
+                        json=payload_no_think,
+                        timeout=120,
+                        stream=False,
+                    )
+                if response.status_code == 400:
+                    return False
+                response.raise_for_status()
+                body = response.json()
+            except Exception:
+                return False
+
+            if self._cancelled:
+                return True
+
+            msg = body.get("message") or {}
+            tool_calls = msg.get("tool_calls") or []
+            if tool_calls and step < MAX_TOOL_STEPS:
+                ollama_messages.append(msg)
+                for tc in tool_calls:
+                    if self._cancelled:
+                        return True
+                    fn = tc.get("function") or {}
+                    tool_name = fn.get("name", "")
+                    raw_args = fn.get("arguments") or {}
+                    if isinstance(raw_args, str):
+                        try:
+                            tool_args = json.loads(raw_args)
+                        except json.JSONDecodeError:
+                            tool_args = {}
+                    else:
+                        tool_args = raw_args
+                    tool_result = self._execute_gemini_tool(tool_name, tool_args)
+                    ollama_messages.append({
+                        "role": "tool",
+                        "content": tool_result,
+                        "tool_name": tool_name,
+                    })
+                continue
+
+            final_text = (msg.get("content") or "").strip()
+            if self._collected_pc_items:
+                self.pc_result.emit(self._collected_pc_items)
+            if final_text:
+                self.finished.emit(final_text)
+                return True
+            return False
+
+        return False
 
     def _build_ollama_payload(self, messages, stream=True, think=None):
         """Ollama /api/chat 요청 payload를 생성합니다."""
@@ -976,7 +1260,7 @@ class ChatResponseWorker(QThread):
 
     def _build_messages(self, last_user_message, now_str, request_type, document_context, search_result, rag_missing_note=False):
         """현재 요청 유형에 맞는 메시지 payload 를 구성합니다 (모든 유형에서 이전 대화 문맥 유지)."""
-        messages = [{"role": "system", "content": self.system_prompt}]
+        messages = [{"role": "system", "content": self._effective_system_prompt()}]
         messages.extend(self._get_recent_history_messages())
 
         if document_context:
@@ -1146,12 +1430,14 @@ class ChatResponseWorker(QThread):
             if rag_missing_note
             else ""
         )
-        messages.append(
-            {
-                "role": "user",
-                "content": f"[현재 시각: {now_str}]\n{last_user_message}{extra_note}\n\n(반드시 한국어로만 답변해 주세요)",
-            }
-        )
+        prompt_text = last_user_message.strip() if last_user_message else "첨부된 이미지를 분석해 주세요."
+        user_msg = {
+            "role": "user",
+            "content": f"[현재 시각: {now_str}]\n{prompt_text}{extra_note}\n\n(반드시 한국어로만 답변해 주세요)",
+        }
+        if self.attached_images:
+            user_msg["images"] = [img["data"] for img in self.attached_images]
+        messages.append(user_msg)
         return messages
 
     def _refine_search_query(self, query):

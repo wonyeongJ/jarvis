@@ -4,6 +4,8 @@
 
 
 
+import ctypes
+import ctypes.wintypes
 import logging
 import os
 import re
@@ -17,6 +19,7 @@ from PyQt5.QtWidgets import (
     QAction,
     QApplication,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -56,6 +59,12 @@ from repositories.chat_repository import ChatRepository, DEFAULT_CHAT_TITLE, mak
 from services.file_action_service import copy_path_to_desktop, move_path_to_recycle_bin
 from services.schedule_service import list_schedules, pop_due_schedules
 from services.search_facade import get_everything_status, launch_everything, reload_rag_backend, warm_up_rag_backend
+from services.voice_service import (
+    VoiceAudioRecorder,
+    speak_text_async,
+    stop_speaking,
+    transcribe_audio_with_gemini,
+)
 from ui.styles import (
     APP_TOOLTIP_STYLE,
     CHAT_LIST_STYLE,
@@ -66,6 +75,8 @@ from ui.styles import (
     HEADER_STYLE,
     HOME_BUTTON_STYLE,
     HORIZONTAL_SEPARATOR_STYLE,
+    ICON_TOOL_ACTIVE_STYLE,
+    ICON_TOOL_BUTTON_STYLE,
     INPUT_PANEL_STYLE,
     MESSAGE_CONTAINER_STYLE,
     MODE_BADGE_STYLE,
@@ -106,7 +117,9 @@ SYSTEM_PROMPT = """당신은 세계 최고 수준의 한국어 AI 어시스턴�
 - 이전 대화 맥락을 끝까지 기억하며, 마스터의 의도가 모호할 때는 섣불리 추측하지 말고 정확히 되물어 확인합니다.
 
 [정직성 및 도구 활용 원칙]
-- 실시간 정보(주가, 날씨, 뉴스, 환율), 사내 규정/문서(RAG), PC 파일 검색 및 읽기, 일정 관리(`add_schedule`, `list_schedules`, `delete_schedule`), 프로젝트 폴더 분석(`analyze_project_folder`)이 필요하면 사용 가능한 도구를 적극 호출합니다.
+- 실시간 정보(주가, 날씨, 뉴스, 환율), 사내 규정/문서(RAG), PC 파일 검색 및 읽기, 일정 관리(`add_schedule`, `list_schedules`, `delete_schedule`), 장기 기억(`remember_fact`, `list_memories`, `forget_fact`), 실행 도구(`save_text_to_file`, `read_clipboard`, `open_url_or_app`), 프로젝트 폴더 분석(`analyze_project_folder`)이 필요하면 사용 가능한 도구를 적극 호출합니다.
+- 사용자가 "기억해줘", "선호 사항", "내 관심 종목" 등을 말하면 `remember_fact`로 장기 기억에 저장하고, 이후 대화에서도 해당 기억을 자연스럽게 반영하세요.
+- 첨부된 이미지·스크린샷이 있으면 텍스트·오류 로그·UI 상태·수치 등을 정밀하게 읽어 분석하세요.
 - 일정을 등록할 때는 반드시 `[현재 시각: ...]`을 기준으로 정확한 `YYYY-MM-DD HH:MM` 형식을 계산해 `add_schedule`에 전달하세요.
 - 복합 요청(예: 파일 검색 후 내용 요약 및 일정 등록)은 여러 도구를 순차적으로 호출해 해결할 수 있습니다.
 - **절대 금지**: 요청받은 종목·지역·날짜의 데이터를 찾지 못했을 때 다른 대상(예: 삼성중공업 질문에 삼성전자, 특정 지역 질문에 서울)으로 몰래 대체하거나 수치를 지어내지 마세요.
@@ -147,11 +160,36 @@ class RagReindexWorker(QThread):
             self.finished_status.emit(False, f"재색인 실패: {str(error)[:40]}")
 
 
+class VoiceTranscribeWorker(QThread):
+    """녹음된 WAV 오디오를 Gemini STT로 텍스트 변환하는 워커입니다."""
+
+    transcribed = pyqtSignal(str, str)
+
+    def __init__(self, wav_bytes: bytes, api_key: str, model_name: str):
+        super().__init__()
+        self.wav_bytes = wav_bytes
+        self.api_key = api_key
+        self.model_name = model_name
+
+    def run(self):
+        try:
+            text = transcribe_audio_with_gemini(
+                self.wav_bytes,
+                self.api_key,
+                model_name=self.model_name,
+            )
+            self.transcribed.emit(text, "")
+        except Exception as exc:
+            self.transcribed.emit("", str(exc))
+
+
 class JarvisMainWindow(QMainWindow):
     """Main application window."""
 
     everything_status_signal = pyqtSignal(str)
+    tts_finished_signal = pyqtSignal()
     MAX_EVERYTHING_POLL_ATTEMPTS = 60
+    HOTKEY_ID = 0x4A56
 
     def __init__(self):
         """Initialize window state and timers."""
@@ -164,15 +202,26 @@ class JarvisMainWindow(QMainWindow):
         self.stream_state = ChatStreamState()
         self.response_worker = None
         self.reindex_worker = None
+        self.transcribe_worker = None
         self.tray_icon = None
+        self._force_quit = False
+        self._tray_close_notified = False
+        self._hotkey_registered = False
+        self._pending_images = []
+        self._tts_enabled = False
+        self._tts_speaking = False
+        self._voice_recorder = VoiceAudioRecorder(self)
         self._last_chat_files = set()
         self._stream_flush_timer = QTimer(self)
         self._stream_flush_timer.timeout.connect(self._flush_stream_update)
         self._stream_render_count = 0
         self._stream_received_tokens = False
 
+        self.tts_finished_signal.connect(self._on_tts_finished)
+
         self._build_ui()
         self._init_system_tray()
+        self._register_global_hotkey()
         self.reload_chat_list()
 
         threading.Thread(target=launch_everything, daemon=True).start()
@@ -210,8 +259,8 @@ class JarvisMainWindow(QMainWindow):
             menu = QMenu(self)
             action_show = QAction("Jarvis 열기", self)
             action_show.triggered.connect(self._bring_to_front)
-            action_quit = QAction("종료", self)
-            action_quit.triggered.connect(self.close)
+            action_quit = QAction("완전 종료", self)
+            action_quit.triggered.connect(self._quit_application)
             menu.addAction(action_show)
             menu.addAction(action_quit)
             tray.setContextMenu(menu)
@@ -220,6 +269,57 @@ class JarvisMainWindow(QMainWindow):
             self.tray_icon = tray
         except Exception:
             self.tray_icon = None
+
+    def _quit_application(self):
+        """트레이 메뉴에서 완전 종료 요청 시 백그라운드 상주를 해제하고 앱을 종료합니다."""
+        self._force_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _register_global_hotkey(self):
+        """Windows 전역 단축키(Alt+Space, 실패 시 Ctrl+Shift+J)를 등록합니다."""
+        if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return
+        try:
+            hwnd = int(self.winId())
+            user32 = ctypes.windll.user32
+            mod_norepeat = 0x4000
+            if user32.RegisterHotKey(hwnd, self.HOTKEY_ID, 0x0001 | mod_norepeat, 0x20):
+                self._hotkey_registered = True
+                return
+            if user32.RegisterHotKey(hwnd, self.HOTKEY_ID, 0x0002 | 0x0004 | mod_norepeat, 0x4A):
+                self._hotkey_registered = True
+        except Exception:
+            self._hotkey_registered = False
+
+    def _unregister_global_hotkey(self):
+        """등록된 Windows 전역 단축키를 해제합니다."""
+        if not self._hotkey_registered or sys.platform != "win32":
+            return
+        try:
+            hwnd = int(self.winId())
+            ctypes.windll.user32.UnregisterHotKey(hwnd, self.HOTKEY_ID)
+        except Exception:
+            pass
+        finally:
+            self._hotkey_registered = False
+
+    def nativeEvent(self, eventType, message):
+        """Windows WM_HOTKEY 이벤트를 감지해 창 표시/숨김을 토글합니다."""
+        if self._hotkey_registered and sys.platform == "win32":
+            try:
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0312 and msg.wParam == self.HOTKEY_ID:
+                    if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+                        self.hide()
+                    else:
+                        self._bring_to_front()
+                    return True, 0
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
 
     def _bring_to_front(self):
         """창을 활성화해 전면으로 가져옵니다."""
@@ -473,6 +573,7 @@ class JarvisMainWindow(QMainWindow):
         self.home_dashboard = HomeDashboardWidget()
         self.home_dashboard.card_selected.connect(self._apply_dashboard_template)
         self.home_dashboard.reindex_requested.connect(self._start_rag_reindex)
+        self.home_dashboard.briefing_requested.connect(self._run_morning_briefing)
         self.content_stack.addWidget(self.home_dashboard)
         self.content_stack.addWidget(self._build_message_scroll_area())
 
@@ -592,17 +693,50 @@ class JarvisMainWindow(QMainWindow):
         return self.scroll
 
     def _build_input_panel(self):
-        """Build the bottom input area."""
+        """Build the bottom input area with attachment bar, media/voice buttons, and text editor."""
         self.input_area = QWidget()
         self.input_area.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.input_area.setStyleSheet(INPUT_PANEL_STYLE)
 
-        input_layout = QHBoxLayout(self.input_area)
-        input_layout.setContentsMargins(16, 12, 16, 12)
+        outer_input_layout = QVBoxLayout(self.input_area)
+        outer_input_layout.setContentsMargins(16, 10, 16, 12)
+        outer_input_layout.setSpacing(6)
+
+        self.attachment_bar = QWidget()
+        self.attachment_bar_layout = QHBoxLayout(self.attachment_bar)
+        self.attachment_bar_layout.setContentsMargins(0, 0, 0, 0)
+        self.attachment_bar_layout.setSpacing(8)
+        self.attachment_bar.hide()
+        outer_input_layout.addWidget(self.attachment_bar)
+
+        input_layout = QHBoxLayout()
+        input_layout.setContentsMargins(0, 0, 0, 0)
         input_layout.setSpacing(8)
+
+        self.image_button = QPushButton("🖼️")
+        self.image_button.setCursor(Qt.PointingHandCursor)
+        self.image_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
+        self.image_button.setToolTip("이미지 첨부 (또는 Ctrl+V 스크린샷 붙여넣기)")
+        self.image_button.clicked.connect(self._pick_image_file)
+        input_layout.addWidget(self.image_button, 0)
+
+        self.mic_button = QPushButton("🎤")
+        self.mic_button.setCursor(Qt.PointingHandCursor)
+        self.mic_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
+        self.mic_button.setToolTip("음성 입력 시작 / 중지 (Gemini STT)")
+        self.mic_button.clicked.connect(self._toggle_voice_recording)
+        input_layout.addWidget(self.mic_button, 0)
+
+        self.tts_button = QPushButton("🔇")
+        self.tts_button.setCursor(Qt.PointingHandCursor)
+        self.tts_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
+        self.tts_button.setToolTip("Jarvis 음성 답변 읽기 (TTS) 켜기/끄기")
+        self.tts_button.clicked.connect(self._toggle_tts_mode)
+        input_layout.addWidget(self.tts_button, 0)
 
         self.input = AutoExpandingTextEdit()
         self.input.submit.connect(self.handle_send_message)
+        self.input.image_pasted.connect(self._add_pending_image)
         input_layout.addWidget(self.input, 1)
 
         self.stop_button = QPushButton("⏹ 중지")
@@ -619,6 +753,8 @@ class JarvisMainWindow(QMainWindow):
         self.home_button.setToolTip("대시보드로 돌아갑니다.")
         self.home_button.clicked.connect(self.start_new_chat)
         input_layout.addWidget(self.home_button, 0)
+
+        outer_input_layout.addLayout(input_layout)
         return self.input_area
 
     def _apply_dashboard_template(self, template_text):
@@ -656,11 +792,12 @@ class JarvisMainWindow(QMainWindow):
         self._refresh_dashboard_telemetry()
         self.content_stack.setCurrentWidget(self.home_dashboard)
 
-    def append_user_message(self, text):
+    def append_user_message(self, text, images=None):
         """Append a user message bubble."""
-        bubble = ChatMessageBubble(text, True)
+        bubble = ChatMessageBubble(text, True, images=images)
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
-        self.chat_session.append_user_message(text)
+        saved_text = text if text.strip() else "(이미지 첨부)"
+        self.chat_session.append_user_message(saved_text)
         self.scroll_to_bottom()
 
     def append_assistant_message(self, text, save_to_session=True):
@@ -694,20 +831,181 @@ class JarvisMainWindow(QMainWindow):
             lambda: self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum()),
         )
 
-    def handle_send_message(self):
-        """Submit the current input and start the response worker."""
-        text = self.input.toPlainText().strip()
-        if not text:
+    def _add_pending_image(self, raw_bytes: bytes, mime_type: str = "image/png"):
+        """첨부 대기 목록에 이미지를 추가하고 미리보기 바를 갱신합니다."""
+        if not raw_bytes:
+            return
+        if len(self._pending_images) >= 4:
+            QMessageBox.information(self, "알림", "한 번에 최대 4장까지 이미지를 첨부할 수 있습니다.")
+            return
+        self._pending_images.append({"bytes": raw_bytes, "mime_type": mime_type or "image/png"})
+        self._refresh_attachment_bar()
+
+    def _pick_image_file(self):
+        """파일 탐색기에서 이미지를 선택해 첨부합니다."""
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "이미지 첨부",
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
+        )
+        ext_mime = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".bmp": "image/bmp",
+            ".gif": "image/gif",
+        }
+        for path in paths:
+            if len(self._pending_images) >= 4:
+                break
+            try:
+                if os.path.getsize(path) > 10 * 1024 * 1024:
+                    continue
+                with open(path, "rb") as fp:
+                    raw = fp.read()
+                ext = os.path.splitext(path)[1].lower()
+                self._add_pending_image(raw, ext_mime.get(ext, "image/png"))
+            except OSError:
+                pass
+
+    def _remove_pending_image(self, index: int):
+        """첨부 대기 이미지를 개별 삭제합니다."""
+        if 0 <= index < len(self._pending_images):
+            self._pending_images.pop(index)
+            self._refresh_attachment_bar()
+
+    def _clear_pending_images(self):
+        """모든 첨부 대기 이미지를 비웁니다."""
+        self._pending_images.clear()
+        self._refresh_attachment_bar()
+
+    def _refresh_attachment_bar(self):
+        """입력창 상단의 이미지 썸네일 첨부 바를 다시 그립니다."""
+        while self.attachment_bar_layout.count():
+            item = self.attachment_bar_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        if not self._pending_images:
+            self.attachment_bar.hide()
             return
 
+        for idx, img in enumerate(self._pending_images):
+            chip = QPushButton(f"🖼️ 이미지 {idx + 1} ✕")
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setStyleSheet(ICON_TOOL_ACTIVE_STYLE)
+            chip.setToolTip("클릭하여 첨부를 제거합니다.")
+            chip.clicked.connect(lambda _checked=False, i=idx: self._remove_pending_image(i))
+            self.attachment_bar_layout.addWidget(chip)
+
+        self.attachment_bar_layout.addStretch()
+        clear_btn = QPushButton("전체 비우기")
+        clear_btn.setCursor(Qt.PointingHandCursor)
+        clear_btn.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
+        clear_btn.clicked.connect(self._clear_pending_images)
+        self.attachment_bar_layout.addWidget(clear_btn)
+        self.attachment_bar.show()
+
+    def _toggle_voice_recording(self):
+        """마이크 녹음을 시작하거나 종료해 Gemini STT로 입력창에 받아적습니다."""
+        if self._voice_recorder.is_recording():
+            wav_bytes = self._voice_recorder.stop()
+            self.mic_button.setText("⏳")
+            self.mic_button.setEnabled(False)
+            self.mic_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
+            self.core_visualizer.set_state("scanning", "VOICE // TRANSCRIBING")
+
+            api_key = get_gemini_api_key()
+            if not wav_bytes:
+                self._handle_voice_transcribed("", "녹음된 음성이 없습니다. 마이크 연결을 확인해 주세요.")
+                return
+            if not api_key:
+                self._handle_voice_transcribed("", "음성 인식(STT)을 위해 .env에 GEMINI_API_KEY가 필요합니다.")
+                return
+
+            self.transcribe_worker = VoiceTranscribeWorker(wav_bytes, api_key, GEMINI_MODEL_NAME)
+            self.transcribe_worker.transcribed.connect(self._handle_voice_transcribed)
+            self.transcribe_worker.start()
+        else:
+            if self._voice_recorder.start():
+                self.mic_button.setText("🔴")
+                self.mic_button.setStyleSheet(ICON_TOOL_ACTIVE_STYLE)
+                self.core_visualizer.set_state("scanning", "VOICE // LISTENING")
+
+    def _handle_voice_transcribed(self, text: str, error: str):
+        """음성 인식 결과를 입력창에 반영합니다."""
+        self.mic_button.setText("🎤")
+        self.mic_button.setEnabled(True)
+        self.mic_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
+        self.core_visualizer.set_state("standby")
+        if error:
+            QMessageBox.warning(self, "음성 입력 오류", error)
+            return
+        if text:
+            existing = self.input.toPlainText().strip()
+            combined = f"{existing} {text}".strip() if existing else text
+            self.input.setPlainText(combined)
+            cursor = self.input.textCursor()
+            cursor.movePosition(cursor.End)
+            self.input.setTextCursor(cursor)
+            self.input.setFocus()
+
+    def _toggle_tts_mode(self):
+        """Jarvis 응답 자동 음성 읽기(TTS)를 켜거나 끕니다."""
+        self._tts_enabled = not self._tts_enabled
+        if self._tts_enabled:
+            self.tts_button.setText("🔊")
+            self.tts_button.setStyleSheet(ICON_TOOL_ACTIVE_STYLE)
+        else:
+            self.tts_button.setText("🔇")
+            self.tts_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
+            stop_speaking()
+            self._tts_speaking = False
+            self.core_visualizer.set_state("standby")
+
+    def _on_tts_finished(self):
+        """TTS 재생이 끝나면 HUD 코어 비주얼라이저를 대기 상태로 되돌립니다."""
+        self._tts_speaking = False
+        if not (self.response_worker and self.response_worker.isRunning()):
+            self.core_visualizer.set_state("standby")
+
+    def _run_morning_briefing(self):
+        """오늘의 브리핑 버튼을 누르면 일정, 날씨, 주요 증시 요약을 실행합니다."""
+        if self.response_worker and self.response_worker.isRunning():
+            return
+        briefing_prompt = (
+            "오늘의 종합 브리핑을 작성해 주세요.\n"
+            "1) 예정된 일정 목록(`list_schedules`)\n"
+            "2) 오늘 날씨(`get_weather` - 기억된 거주지가 있으면 그 지역, 없으면 서울)\n"
+            "3) 기억된 관심 종목(없다면 코스피·삼성전자) 시세 요약(`get_stock_quote`)\n"
+            "위 3가지를 실제 도구로 조회해 마스터에게 보기 쉽게 보고해 주세요."
+        )
+        self._submit_user_request(briefing_prompt, display_text="☀️ 오늘의 브리핑 실행")
+
+    def handle_send_message(self):
+        """Submit the current input and attached images to the response worker."""
+        text = self.input.toPlainText().strip()
+        attached = list(self._pending_images)
+        if not text and not attached:
+            return
         self.input.clear()
+        self._clear_pending_images()
+        self._submit_user_request(text, attached_images=attached)
+
+    def _submit_user_request(self, text: str, attached_images=None, display_text: str = None):
+        """공통 요청 전송 파이프라인으로 말풍선과 워커를 시작합니다."""
+        attached_images = list(attached_images or [])
+        shown_text = display_text if display_text is not None else text
+
         self.input.setEnabled(False)
         self.content_stack.setCurrentWidget(self.scroll)
 
-        if looks_like_error_report(text) and len(text) > 50:
+        if text and looks_like_error_report(text) and len(text) > 50:
             self._show_mode_badge("🧯 오류 분석 모드")
 
-        self.append_user_message(text)
+        self.append_user_message(shown_text, images=attached_images)
         model_data = self.model_selector.currentData()
         provider = model_data.get("provider", "ollama")
         model_name = model_data.get("model", OLLAMA_MODEL_NAME)
@@ -718,7 +1016,7 @@ class JarvisMainWindow(QMainWindow):
         if provider == "gemini":
             initial_status = "🤖 요청을 분석하는 중입니다..."
         else:
-            request_type = classify_user_request(text)
+            request_type = classify_user_request(text or "")
             initial_status_map = {
                 "pc": "🔎 PC 파일을 검색하는 중입니다...",
                 "rag": "📚 내부 문서를 검색하는 중입니다...",
@@ -735,16 +1033,30 @@ class JarvisMainWindow(QMainWindow):
             self.stream_state.start_stream(bubble)
 
         if len(self.chat_session.messages) == 1:
-            title = make_title(text)
+            title = make_title(shown_text or "이미지 분석")
             self.chat_title_label.setText(title)
             self.save_current_chat()
             self._insert_chat_list_item_at_top(self.chat_session.current_chat_id, title)
 
+        clipboard_text = ""
+        try:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                clipboard_text = cb.text() or ""
+        except Exception:
+            clipboard_text = ""
+
+        worker_history = list(self.chat_session.messages)
+        if worker_history and text and display_text is not None:
+            worker_history[-1] = {**worker_history[-1], "text": text}
+
         self.response_worker = ChatResponseWorker(
-            list(self.chat_session.messages),
+            worker_history,
             provider,
             model_name,
             SYSTEM_PROMPT,
+            attached_images=attached_images,
+            clipboard_text=clipboard_text,
         )
         self.response_worker.finished.connect(self.handle_response_finished)
         self.response_worker.search_status.connect(self.handle_search_status)
@@ -788,7 +1100,9 @@ class JarvisMainWindow(QMainWindow):
         return True
 
     def _stop_current_response(self):
-        """진행 중인 응답 생성을 즉시 중단하고 입력창을 복구합니다."""
+        """진행 중인 응답 생성과 음성 읽기를 즉시 중단하고 입력창을 복구합니다."""
+        stop_speaking()
+        self._tts_speaking = False
         if self.response_worker:
             self.response_worker.cancel()
         self._stream_flush_timer.stop()
@@ -1043,6 +1357,10 @@ class JarvisMainWindow(QMainWindow):
         self.save_current_chat()
         self.reload_chat_list()
         self._refresh_dashboard_telemetry()
+        if self._tts_enabled and response:
+            self._tts_speaking = True
+            self.core_visualizer.set_state("responding", "VOICE // SPEAKING")
+            speak_text_async(response, on_done=self.tts_finished_signal.emit)
 
     def _extract_regex_from_response(self, text):
         """Extract a regex pattern from the response text."""
@@ -1154,7 +1472,27 @@ class JarvisMainWindow(QMainWindow):
             self.reload_chat_list()
 
     def closeEvent(self, event):
-        """창 종료 시 타이머, 진행 중인 워커, 트레이 아이콘, 현재 대화를 안전하게 정리합니다."""
+        """트레이 상주가 활성 상태면 숨기고, 완전 종료 시 리소스를 안전하게 정리합니다."""
+        if (
+            not self._force_quit
+            and self.tray_icon
+            and self.tray_icon.isVisible()
+            and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+        ):
+            self.hide()
+            event.ignore()
+            if not self._tray_close_notified:
+                self._tray_close_notified = True
+                self.tray_icon.showMessage(
+                    "Jarvis 백그라운드 실행 중",
+                    "창이 트레이로 최소화되었습니다. Alt+Space 또는 트레이 아이콘으로 다시 열 수 있습니다.",
+                    QSystemTrayIcon.Information,
+                    4000,
+                )
+            return
+
+        stop_speaking()
+        self._unregister_global_hotkey()
         self.everything_timer.stop()
         self.chat_list_watcher_timer.stop()
         self.schedule_timer.stop()
@@ -1168,6 +1506,9 @@ class JarvisMainWindow(QMainWindow):
         if self.reindex_worker and self.reindex_worker.isRunning():
             self.reindex_worker.quit()
             self.reindex_worker.wait(1000)
+        if self.transcribe_worker and self.transcribe_worker.isRunning():
+            self.transcribe_worker.quit()
+            self.transcribe_worker.wait(1000)
         if hasattr(self, "core_visualizer"):
             self.core_visualizer.stop_animation()
         if self.tray_icon:
@@ -1178,6 +1519,7 @@ class JarvisMainWindow(QMainWindow):
 def main():
     """Create and run the main application window."""
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     app.setFont(QFont("Segoe UI", 10))
     os.environ["QT_LOGGING_RULES"] = "*.warning=false"
     app.setStyleSheet(APP_TOOLTIP_STYLE)
