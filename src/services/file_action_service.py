@@ -13,6 +13,15 @@ from pathlib import Path
 
 MAX_READABLE_FILE_BYTES = 20 * 1024 * 1024
 DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".pptx"}
+MAX_ATTACHMENT_IMAGE_BYTES = 10 * 1024 * 1024
+IMAGE_EXTENSION_MIME_MAP = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".gif": "image/gif",
+}
 TEXT_EXTENSIONS = {
     ".txt", ".md", ".py", ".java", ".js", ".ts", ".jsx", ".tsx",
     ".html", ".htm", ".css", ".sql", ".xml", ".json", ".yml", ".yaml",

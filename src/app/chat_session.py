@@ -1,4 +1,4 @@
-﻿"""활성 대화의 세션 상태를 관리하는 모듈입니다.
+"""활성 대화의 세션 상태를 관리하는 모듈입니다.
 
 이 모듈은 메인 윈도우가 화면 갱신에만 집중할 수 있도록,
 현재 대화 ID 와 메시지 목록을 메모리에서 분리해 관리합니다.
@@ -32,9 +32,12 @@ class ChatSession:
         """현재 세션에 저장할 메시지가 있는지 반환합니다."""
         return bool(self.messages)
 
-    def append_user_message(self, text):
-        """사용자 메시지를 현재 대화에 추가합니다."""
-        self.messages.append({"role": "user", "text": text})
+    def append_user_message(self, text, images=None):
+        """사용자 메시지(선택적 이미지 메타데이터 포함)를 현재 대화에 추가합니다."""
+        entry = {"role": "user", "text": text}
+        if images:
+            entry["images"] = list(images)
+        self.messages.append(entry)
 
     def append_assistant_message(self, text):
         """어시스턴트 메시지를 현재 대화에 추가합니다."""

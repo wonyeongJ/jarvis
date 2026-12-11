@@ -26,6 +26,7 @@ DEFAULT_OLLAMA_NUM_PREDICT = 1024
 DEFAULT_EVERYTHING_PORT = 8888
 DEFAULT_RAG_COLLECTION_NAME = "jarvis_docs"
 DEFAULT_RAG_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
+DEFAULT_JARVIS_HOTKEY = "ctrl+shift+j"
 
 
 def _iter_env_paths():
@@ -130,4 +131,9 @@ def get_gemini_model_name() -> str:
 def get_default_llm_provider() -> str:
     """기본 LLM Provider를 반환합니다 (ollama 또는 gemini)."""
     return get_env("LLM_PROVIDER", "ollama")
+
+
+def get_jarvis_hotkey() -> str:
+    """전역 호출 단축키 설정을 반환합니다 (기본 ctrl+shift+j)."""
+    return (get_env("JARVIS_HOTKEY", DEFAULT_JARVIS_HOTKEY) or DEFAULT_JARVIS_HOTKEY).strip().lower()
 

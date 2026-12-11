@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import datetime
-import json
-import os
 import threading
 import uuid
 from pathlib import Path
 
+from core.json_store import load_json_list, save_json_atomic
 from core.paths import writable_path
 
 
@@ -24,24 +23,12 @@ def _get_schedule_file_path() -> Path:
 
 def _load_schedules_unlocked() -> list[dict]:
     """잠금 상태에서 일정 목록을 읽어옵니다."""
-    path = _get_schedule_file_path()
-    if not path.exists():
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    return load_json_list(_get_schedule_file_path())
 
 
 def _save_schedules_unlocked(items: list[dict]) -> None:
     """임시 파일 + os.replace()로 일정 목록을 원자적으로 저장합니다."""
-    path = _get_schedule_file_path()
-    tmp_path = path.with_suffix(".json.tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_path, path)
+    save_json_atomic(_get_schedule_file_path(), items)
 
 
 def _parse_due_datetime(raw: str) -> datetime.datetime | None:

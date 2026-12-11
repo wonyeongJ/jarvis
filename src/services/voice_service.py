@@ -8,7 +8,7 @@ from typing import Callable, Optional
 
 import requests
 from PyQt5.QtCore import QBuffer, QIODevice, QObject, pyqtSignal
-from PyQt5.QtMultimedia import QAudioFormat, QAudioInput
+from PyQt5.QtMultimedia import QAudioDeviceInfo, QAudioFormat, QAudioInput
 
 _TTS_LOCK = threading.Lock()
 _ACTIVE_TTS_PROC: Optional[subprocess.Popen] = None
@@ -169,6 +169,7 @@ class VoiceAudioRecorder(QObject):
         super().__init__(parent)
         self._audio_input: Optional[QAudioInput] = None
         self._buffer: Optional[QBuffer] = None
+        self._active_format: Optional[QAudioFormat] = None
         self._recording = False
 
     def is_recording(self) -> bool:
@@ -178,6 +179,11 @@ class VoiceAudioRecorder(QObject):
         if self._recording:
             return True
 
+        device = QAudioDeviceInfo.defaultInputDevice()
+        if device.isNull():
+            self.recording_error.emit("사용 가능한 마이크 입력 장치를 찾을 수 없습니다.")
+            return False
+
         fmt = QAudioFormat()
         fmt.setSampleRate(16000)
         fmt.setChannelCount(1)
@@ -185,16 +191,20 @@ class VoiceAudioRecorder(QObject):
         fmt.setCodec("audio/pcm")
         fmt.setByteOrder(QAudioFormat.LittleEndian)
         fmt.setSampleType(QAudioFormat.SignedInt)
+        if not device.isFormatSupported(fmt):
+            fmt = device.nearestFormat(fmt)
 
         try:
+            self._active_format = fmt
             self._buffer = QBuffer(self)
             self._buffer.open(QIODevice.ReadWrite)
-            self._audio_input = QAudioInput(fmt, self)
+            self._audio_input = QAudioInput(device, fmt, self)
             self._audio_input.start(self._buffer)
             self._recording = True
             return True
         except Exception as exc:
             self._recording = False
+            self._active_format = None
             self.recording_error.emit(str(exc))
             return False
 
@@ -203,6 +213,8 @@ class VoiceAudioRecorder(QObject):
             return b""
         self._recording = False
         pcm = b""
+        fmt = self._active_format
+        self._active_format = None
         try:
             if self._audio_input is not None:
                 self._audio_input.stop()
@@ -219,4 +231,7 @@ class VoiceAudioRecorder(QObject):
 
         if not pcm:
             return b""
-        return build_wav_bytes(pcm, sample_rate=16000, channels=1, sample_width=2)
+        sample_rate = fmt.sampleRate() if fmt and fmt.sampleRate() > 0 else 16000
+        channels = fmt.channelCount() if fmt and fmt.channelCount() > 0 else 1
+        sample_width = max(1, (fmt.sampleSize() // 8)) if fmt and fmt.sampleSize() > 0 else 2
+        return build_wav_bytes(pcm, sample_rate=sample_rate, channels=channels, sample_width=sample_width)

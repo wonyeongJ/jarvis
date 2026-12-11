@@ -1,11 +1,13 @@
-﻿# -*- mode: python ; coding: utf-8 -*-
+# -*- mode: python ; coding: utf-8 -*-
 
+import PyQt5
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 PROJECT_ROOT = Path(SPECPATH).resolve().parent
+PYQT5_PLUGINS_ROOT = Path(PyQt5.__file__).resolve().parent / "Qt5" / "plugins"
 
 datas = [
     (str(PROJECT_ROOT / "assets" / "images"), "assets/images"),
@@ -14,6 +16,11 @@ datas = [
     (str(PROJECT_ROOT / "data" / "vectordb"), "data/vectordb"),
     (str(PROJECT_ROOT / "data" / "model_cache"), "data/model_cache"),
 ]
+
+for plugin_subdir in ("audio", "mediaservice"):
+    plugin_path = PYQT5_PLUGINS_ROOT / plugin_subdir
+    if plugin_path.is_dir():
+        datas.append((str(plugin_path), f"PyQt5/Qt5/plugins/{plugin_subdir}"))
 
 hiddenimports = [
     "sentence_transformers",
@@ -56,6 +63,21 @@ hiddenimports = [
     "pdfplumber",
     "chromadb.segment.impl.distributed",
     "chromadb.segment.impl.manager",
+    "PyQt5.QtMultimedia",
+    "PIL",
+    "PIL.Image",
+    "core.json_store",
+    "services.memory_service",
+    "services.schedule_service",
+    "services.voice_service",
+    "services.weather_formatter",
+    "app.agent_tools",
+    "app.attachment_controller",
+    "app.tray_hotkey_controller",
+    "app.voice_controller",
+    "ui.markdown_renderer",
+    "ui.chat_widgets",
+    "ui.hud_widgets",
 ] + collect_submodules("ddgs.engines")
 
 
