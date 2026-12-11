@@ -22,8 +22,10 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 
 **Core & GUI**
 
-- **Python 3.12.2 / PyQt5**: 메인 로직 및 데스크톱 인터페이스 구현
-- **QThreadPool**: 무거운 렌더링 작업을 백그라운드에서 처리해 UI 버벅임 방지
+- **Python 3.12.2 / PyQt5**: 메인 로직 및 Hologram Blueprint HUD 데스크톱 인터페이스 구현
+- **PyQt5.QtMultimedia / Windows System.Speech (SAPI)**: 마이크 음성 녹음 및 비동기 TTS 음성 출력
+- **ctypes (Windows `RegisterHotKey`)**: 시스템 트레이 상주 및 전역 단축키 호출
+- **Pillow (`PIL`) / QThreadPool**: 이미지 첨부 처리 및 비동기 마크다운 렌더링으로 UI 버벅임 방지
 
 **AI & NLP**
 
@@ -35,8 +37,8 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 **데이터 수집**
 
 - **Everything**: 윈도우 파일 시스템 기반의 고속 탐색 엔진
-- **BeautifulSoup4**: 네이버 실시간 데이터 추출
-- **yfinance / Tavily API**: 금융 데이터 및 웹 검색 연동
+- **BeautifulSoup4 / Open-Meteo**: 네이버 실시간 검색·현재 날씨 및 주간/내일 일기예보 추출
+- **yfinance / Tavily API**: 국내외 주가·기술적 지표 및 웹 검색 연동
 
 ---
 
@@ -73,12 +75,14 @@ $env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONPATH="src"; python -m unittest disc
 
 ## 👤 3. 주요 활용 가이드
 
-- **웹 검색**: "세종 일기예보 알려줘", "카카오 주가 어때" 등 실시간 데이터가 필요한 질문에 네이버 정보를 바탕으로 정확히 대답합니다.
-- **주식 지표 확인**: "`삼성전자 분석해줘`", "`RSI 알려줘`" 등으로 질문하면 기술적 지표를 수치로 환산해 해석해 줍니다.
-- **사내 문서 질문**: "회사 연차 규정 알려줘"처럼 data 폴더에 있는 PDF 내용을 바탕으로 규칙을 찾아줍니다.
-- **스크린샷·이미지 질문**: 에러 화면이나 문서를 캡처한 뒤 입력창에 `Ctrl+V`로 붙여넣어 "이 오류 원인 알려줘"처럼 바로 질문할 수 있습니다.
-- **장기 기억 & 파일 저장**: "내 관심 종목은 삼성전자야 기억해줘", "방금 요약본을 바탕화면에 `summary.md`로 저장해줘" 같은 지시를 직접 실행합니다.
-- **오늘의 브리핑 & 전역 단축키**: 대시보드 상단 **`☀️ 오늘의 브리핑`** 버튼으로 오늘 일정·날씨·주요 시세를 한눈에 확인하고, `Ctrl+Shift+J` 단축키로 언제든 Jarvis 창을 불러올 수 있습니다.
+- **웹 검색 · 날씨**: "세종 일기예보 알려줘", "내일 부산 날씨 어때" 등 실시간 검색과 Open-Meteo 예보를 결합해 정확히 답변합니다.
+- **주식 지표 확인**: "`삼성중공업 분석해줘`", "`NVDA 주가 알려줘`" 등으로 질문하면 종가·등락률과 RSI·MACD·볼린저밴드·이동평균·거래량 지표를 계산해 해석합니다.
+- **사내 문서 질문 (RAG)**: "회사 연차 규정 알려줘"처럼 `data/documents` 폴더의 DOCX 표 데이터와 PDF·Markdown 규정을 바탕으로 근거를 찾아줍니다.
+- **PC 파일 검색 · 읽기**: "내 PC에서 회의록 찾아서 요약해줘"처럼 Everything으로 파일을 찾고 PDF·DOCX·텍스트 내용까지 바로 읽어 요약합니다.
+- **일정 등록 · Windows 푸시**: "내일 오후 3시에 주간 보고서 작성 알림 등록해줘"라고 지시하면 지정 시각에 Windows 트레이 알림을 띄웁니다.
+- **스크린샷 · 이미지 질문**: 에러 화면이나 문서를 캡처한 뒤 입력창에 `Ctrl+V`로 붙여넣거나 `🖼️` 버튼으로 첨부해 바로 분석을 요청할 수 있습니다.
+- **장기 기억 · 실행 도구**: "내 관심 종목은 삼성전자야 기억해줘", "방금 요약본을 바탕화면에 `summary.md`로 저장해줘", "클립보드 내용 읽어줘", "계산기 열어줘" 같은 지시를 직접 실행합니다.
+- **음성 대화 & 오늘의 브리핑**: `🎤` 마이크로 음성 입력, `🔊/🔇` 버튼으로 음성 답변을 제어하고, 대시보드 상단 **`☀️ 오늘의 브리핑`** 버튼과 **`Ctrl+Shift+J`** 전역 단축키로 언제든 Jarvis를 활용할 수 있습니다.
 
 ---
 
@@ -95,6 +99,7 @@ $env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONPATH="src"; python -m unittest disc
    OLLAMA_NUM_CTX=4096
    OLLAMA_NUM_PREDICT=1024
    OLLAMA_THINK=false
+   JARVIS_HOTKEY=ctrl+shift+j  # 또는 alt+space
    ```
 3. **모델 스위칭**: Jarvis 앱 실행 후 우측 상단의 모델 선택 드롭다운에서 설치된 **로컬 Ollama 모델** 또는 **`Gemini (gemini-2.5-flash) (API)`**를 실시간으로 전환하며 대화할 수 있습니다. API 한도 초과나 네트워크 오류 시에는 로컬 모델로 자동 폴백됩니다.
 
@@ -106,21 +111,54 @@ $env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONPATH="src"; python -m unittest disc
 
 ```text
 Root/
-├── src/                  # 메인 소스 코드
-│   ├── app/              # 채팅 창 UI 및 AI 응답 처리 워커
-│   ├── core/             # 라우팅 매니저, 경로 관리 등 공통 코드
-│   ├── services/         # 검색 엔진(Everything), 웹 스크래핑 모듈
-│   ├── repositories/     # 채팅 로그 및 이력 저장소
-│   ├── ui/               # 말풍선, 렌더러 등 PyQt5 커스텀 위젯
-│   └── rag/              # 문서 분석 및 RAG 전용 스크립트
-├── data/                 # 사용자 데이터 (Git 제외)
-│   ├── documents/        # 학습용 PDF 원본 보관
-│   ├── vectordb/         # 분석된 문서 조각 데이터 (Chroma DB)
-│   ├── model_cache/      # 오프라인 구동을 위한 AI 모델 캐시
-│   └── chats/            # 대화 이력 저장 폴더
-├── assets/               # 아이콘 및 Everything 검색 엔진 본체
-├── scripts/              # 앱 실행 및 빌드용 배치 파일
-└── packaging/            # 실행 파일(exe) 빌드 설정
+├── src/                      # 메인 소스 코드
+│   ├── app/                  # 메인 창, 응답 워커, 17종 도구 및 기능별 컨트롤러
+│   │   ├── main_window.py
+│   │   ├── chat_response_worker.py
+│   │   ├── agent_tools.py
+│   │   ├── tray_hotkey_controller.py
+│   │   ├── voice_controller.py
+│   │   ├── attachment_controller.py
+│   │   ├── chat_session.py
+│   │   └── chat_stream_state.py
+│   ├── core/                 # 설정(.env), 공용 JSON 저장소, 경로, 요청 라우팅, RAG 코어
+│   │   ├── json_store.py
+│   │   ├── settings.py
+│   │   ├── paths.py
+│   │   ├── request_routing.py
+│   │   └── rag_ingestion.py / rag_retrieval.py / rag_runtime.py
+│   ├── services/             # 장기 기억, 일정, 음성(STT/TTS), 날씨, 주식, PC/웹/문서 검색
+│   │   ├── memory_service.py
+│   │   ├── schedule_service.py
+│   │   ├── voice_service.py
+│   │   ├── weather_formatter.py
+│   │   ├── file_action_service.py
+│   │   ├── stock_analysis_service.py
+│   │   ├── local_file_search_service.py
+│   │   ├── web_search_service.py
+│   │   └── document_search_service.py
+│   ├── repositories/         # 채팅 로그 및 이력 저장소
+│   ├── ui/                   # 아크 리액터 HUD, 채팅 위젯, 마크다운 렌더러, 스타일
+│   │   ├── hud_widgets.py
+│   │   ├── chat_widgets.py
+│   │   ├── markdown_renderer.py
+│   │   ├── styles.py
+│   │   └── widgets.py        # 하위 호환 re-export 모듈
+│   └── rag/                  # 문서 색인 및 RAG 워커 스크립트
+├── tests/                    # 단위·워커·헤드리스 UI 회귀 테스트 스위트
+│   ├── test_services.py
+│   ├── test_agent_worker.py
+│   └── test_ui_offscreen.py
+├── data/                     # 사용자 데이터 (Git 제외)
+│   ├── documents/            # 학습용 사내 문서(PDF/DOCX/MD) 원본
+│   ├── vectordb/             # 분석된 문서 조각 데이터 (Chroma DB)
+│   ├── model_cache/          # 오프라인 구동을 위한 AI 모델 캐시
+│   ├── chats/                # 대화 이력 및 첨부 이미지(`attachments/`)
+│   ├── memory/               # 영구 장기 기억 (`memory.json`)
+│   └── schedules/            # 일정 및 알림 상태 (`schedules.json`)
+├── assets/                   # 아이콘 및 Everything 검색 엔진 본체
+├── scripts/                  # 앱 실행 및 빌드용 배치 파일
+└── packaging/                # PyInstaller 실행 파일(exe) 빌드 설정
 ```
 
 ### 문서 갱신 방법 (RAG)
@@ -167,6 +205,14 @@ scripts\build_jarvis.bat
 
 - 문서를 수정한 뒤 홈 대시보드의 **`🔄 RAG 재색인`** 버튼을 눌렀는지(또는 `ingest.py`를 실행했는지) 확인해 주세요. 최신 데이터가 벡터 DB에 반영되지 않았을 가능성이 큽니다.
 
+**Q. 창 닫기(`X`)를 눌렀는데 트레이에 계속 남아 있습니다.**
+
+- 등록된 일정 Windows 푸시 알림과 전역 단축키(`Ctrl+Shift+J`) 호출을 유지하기 위해 기본 닫기는 시스템 트레이 최소화로 동작합니다. 완전히 종료하려면 트레이 아이콘을 우클릭한 뒤 **`완전 종료`**를 선택해 주세요.
+
+**Q. `🎤` 음성 입력이 동작하지 않거나 녹음 오류가 납니다.**
+
+- Windows 개인정보 설정에서 앱의 마이크 접근 권한이 켜져 있는지 확인해 주세요. 음성 받아쓰기(STT)에는 `.env`의 `GEMINI_API_KEY`가 필요하며, 장치 샘플레이트는 자동으로 협상됩니다.
+
 **Q. 왜 LangChain 같은 프레임워크를 쓰지 않았나요?**
 
 - **빠른 반응 속도**: 에이전트가 의도를 판단하기 위해 LLM을 한 번 더 거치는 시간을 줄여, 첫 글자가 나오는 속도를 높였습니다.
@@ -179,7 +225,7 @@ scripts\build_jarvis.bat
 
 이 프로젝트는 단순히 코드를 짜는 것을 넘어, AI 에이전트와 대화하며 구조를 설계하고 구현하는 **"Vibe Coding"** 방식으로 제작되었습니다.
 
-- **모델별 역할 분담**: Claude로 아키텍처를 잡고, Codex로 핵심 로직을 짰으며, GPT로 디버깅을 진행했습니다.
+- **모델별 역할 분담**: Claude로 아키텍처를 잡고, Codex로 핵심 로직을 짰으며, Gemini로 디버깅을 진행했습니다.
 
 ### 🧠 협업하며 느낀 모델별 강점
 
