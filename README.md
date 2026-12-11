@@ -10,7 +10,7 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 
 ### 주요 기능
 
-- 🤖 **하이브리드 에이전트 루프 (Gemini + Ollama Tool Calling)**: Gemini (`gemini-2.5-flash`)와 로컬 Ollama 모델(`qwen3.5:9b`, `gemma4:e4b` 등) 모두 통합 17종 도구(주가·날씨·웹 검색·RAG·PC 파일·일정·장기 기억·파일 저장·클립보드·URL/앱 실행)를 자율 호출합니다.
+- 🤖 **하이브리드 에이전트 루프 (Gemini + Ollama Tool Calling)**: Gemini (`gemini-2.5-flash`)와 로컬 Ollama 모델(`qwen3.5:9b`, `gemma4:e4b` 등) 모두 통합 21종 도구(주가·날씨·자동 위치 감지·관심 종목·웹 검색·RAG·PC 파일·일정·장기 기억·파일 저장·클립보드·URL/앱 실행)를 자율 호출합니다.
 - 🖼️ **멀티모달 이미지·스크린샷 분석**: 입력창에서 `Ctrl+V`로 스크린샷을 바로 붙여넣거나 `🖼️` 버튼으로 이미지를 첨부해 화면 오류·차트·문서를 분석할 수 있습니다.
 - 🧠 **영구 장기 기억 & 일정 알림**: 선호도·작업 환경을 `remember_fact`로 기억(`data/memory/memory.json`)해 매 대화에 반영하며, 자연어 일정 등록 시 지정 시각에 Windows 트레이 푸시 알림을 띄웁니다.
 - 🎤 **음성 대화 (STT + TTS) & 아크 리액터 HUD**: `🎤` 마이크로 음성 입력(Gemini STT)을 받고 `🔊/🔇` 버튼으로 Windows TTS 음성 출력을 제어하며, 좌측 하단 홀로그램 코어(`JarvisCoreVisualizer`)가 상태에 맞춰 반응합니다.
@@ -81,8 +81,8 @@ $env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONPATH="src"; python -m unittest disc
 - **PC 파일 검색 · 읽기**: "내 PC에서 회의록 찾아서 요약해줘"처럼 Everything으로 파일을 찾고 PDF·DOCX·텍스트 내용까지 바로 읽어 요약합니다.
 - **일정 등록 · Windows 푸시**: "내일 오후 3시에 주간 보고서 작성 알림 등록해줘"라고 지시하면 지정 시각에 Windows 트레이 알림을 띄웁니다.
 - **스크린샷 · 이미지 질문**: 에러 화면이나 문서를 캡처한 뒤 입력창에 `Ctrl+V`로 붙여넣거나 `🖼️` 버튼으로 첨부해 바로 분석을 요청할 수 있습니다.
-- **장기 기억 · 실행 도구**: "내 관심 종목은 삼성전자야 기억해줘", "방금 요약본을 바탕화면에 `summary.md`로 저장해줘", "클립보드 내용 읽어줘", "계산기 열어줘" 같은 지시를 직접 실행합니다.
-- **음성 대화 & 오늘의 브리핑**: `🎤` 마이크로 음성 입력, `🔊/🔇` 버튼으로 음성 답변을 제어하고, 대시보드 상단 **`☀️ 오늘의 브리핑`** 버튼과 **`Ctrl+Shift+J`** 전역 단축키로 언제든 Jarvis를 활용할 수 있습니다.
+- **장기 기억 · 관심 종목 · 실행 도구**: `"관심 종목에 삼성중공업 넣어줘"`, `"삼성전자 빼줘"`로 관심 종목 리스트를 관리하고, `"내 위치 기억해줘"`, `"summary.md로 저장해줘"` 같은 지시를 직접 실행합니다.
+- **음성 대화 & 오늘의 브리핑 & 전역 단축키**: `🎤` 마이크로 음성 입력, `🔊/🔇` 버튼으로 음성 답변을 제어하고, 대시보드 상단 **`☀️ 오늘의 브리핑`** 버튼(일정·현재 위치 날씨·관심 종목 시세 요약)과 **`Ctrl+Shift+J`** 전역 단축키로 언제든 Jarvis를 활용할 수 있습니다.
 
 ---
 
@@ -127,10 +127,12 @@ Root/
 │   │   ├── paths.py
 │   │   ├── request_routing.py
 │   │   └── rag_ingestion.py / rag_retrieval.py / rag_runtime.py
-│   ├── services/             # 장기 기억, 일정, 음성(STT/TTS), 날씨, 주식, PC/웹/문서 검색
+│   ├── services/             # 장기 기억, 일정, 위치 감지, 관심 종목, 음성(STT/TTS), 날씨, 주식, PC/웹/문서 검색
+│   │   ├── location_service.py
 │   │   ├── memory_service.py
 │   │   ├── schedule_service.py
 │   │   ├── voice_service.py
+│   │   ├── watchlist_service.py
 │   │   ├── weather_formatter.py
 │   │   ├── file_action_service.py
 │   │   ├── stock_analysis_service.py
@@ -155,6 +157,7 @@ Root/
 │   ├── model_cache/          # 오프라인 구동을 위한 AI 모델 캐시
 │   ├── chats/                # 대화 이력 및 첨부 이미지(`attachments/`)
 │   ├── memory/               # 영구 장기 기억 (`memory.json`)
+│   ├── watchlist/            # 관심 주식 종목 (`watchlist.json`)
 │   └── schedules/            # 일정 및 알림 상태 (`schedules.json`)
 ├── assets/                   # 아이콘 및 Everything 검색 엔진 본체
 ├── scripts/                  # 앱 실행 및 빌드용 배치 파일

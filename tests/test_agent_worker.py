@@ -22,7 +22,7 @@ from app.agent_tools import (
     execute_agent_tool,
 )
 from app.chat_response_worker import ChatResponseWorker
-from services import memory_service
+from services import memory_service, watchlist_service
 
 
 class AgentWorkerTests(unittest.TestCase):
@@ -33,18 +33,37 @@ class AgentWorkerTests(unittest.TestCase):
 
     def test_tool_schema_parity_and_execution(self):
         self.assertEqual(len(GEMINI_TOOL_DECLARATIONS), len(OLLAMA_TOOL_DECLARATIONS))
-        self.assertEqual(len(GEMINI_TOOL_DECLARATIONS), 17)
+        self.assertEqual(len(GEMINI_TOOL_DECLARATIONS), 21)
         self.assertEqual(execute_agent_tool("read_clipboard", {}, clipboard_text="CLIP_ABC"), "CLIP_ABC")
 
         with tempfile.TemporaryDirectory() as tmp:
             mem_file = Path(tmp) / "memory.json"
-            with patch.object(memory_service, "_get_memory_file", return_value=mem_file):
+            wl_file = Path(tmp) / "watchlist.json"
+            with patch.object(memory_service, "_get_memory_file", return_value=mem_file), patch.object(
+                watchlist_service, "_get_watchlist_file", return_value=wl_file
+            ):
                 saved_msg = execute_agent_tool("remember_fact", {"fact": "선호 언어는 Python", "category": "work"})
                 self.assertIn("MEMORY_SAVED", saved_msg)
                 short_err = execute_agent_tool("forget_fact", {"keyword_or_id": "선"})
                 self.assertIn("ERROR:", short_err)
                 deleted_msg = execute_agent_tool("forget_fact", {"keyword_or_id": "Python"})
                 self.assertIn("MEMORY_DELETED: count=1", deleted_msg)
+
+                add_wl = execute_agent_tool("add_watchlist", {"stocks": "삼성중공업, 카카오"})
+                self.assertIn("WATCHLIST_UPDATED", add_wl)
+                self.assertIn("삼성중공업", execute_agent_tool("list_watchlist", {}))
+                rm_wl = execute_agent_tool("remove_watchlist", {"stocks": "카카오"})
+                self.assertIn("removed=['카카오']", rm_wl)
+                self.assertEqual(execute_agent_tool("list_watchlist", {}), "WATCHLIST: 삼성중공업")
+
+        with patch("app.agent_tools.detect_current_location", return_value=("대전", "ip-api")), patch(
+            "app.agent_tools.web_search_with_status", return_value={"content": "[NAVER_WEATHER]\ntemp=6°C"}
+        ) as mock_web:
+            loc_res = execute_agent_tool("get_current_location", {})
+            self.assertIn("CURRENT_LOCATION: 대전", loc_res)
+            w_res = execute_agent_tool("get_weather", {"location": ""})
+            self.assertIn("[자동 감지 위치: 대전 (ip-api)]", w_res)
+            mock_web.assert_called_with("대전 날씨")
 
     def test_multimodal_payload_and_ollama_tool_support(self):
         w = ChatResponseWorker(

@@ -11,6 +11,7 @@ from services.file_action_service import (
     read_local_file_text,
     save_text_to_user_file,
 )
+from services.location_service import detect_current_location
 from services.memory_service import (
     forget_fact_with_items,
     list_memories,
@@ -24,6 +25,11 @@ from services.search_facade import (
     web_search_with_status,
 )
 from services.stock_analysis_service import run_stock_quote, run_technical_analysis
+from services.watchlist_service import (
+    add_watchlist_stocks,
+    list_watchlist_stocks,
+    remove_watchlist_stocks,
+)
 
 MAX_RAG_CONTEXT_CHARS = 3000
 MAX_SEARCH_RESULT_CHARS = 3200
@@ -53,14 +59,13 @@ GEMINI_TOOL_DECLARATIONS = [
     },
     {
         "name": "get_weather",
-        "description": "특정 지역의 현재 날씨 또는 내일 일기예보를 조회합니다.",
+        "description": "특정 지역 또는 현재 위치의 날씨 및 내일 일기예보를 조회합니다. location을 비우거나 '현재 위치'/'내 위치'로 전달하면 현재 PC 위치를 자동 감지합니다.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "location": {"type": "STRING", "description": "조회할 지역명 (예: '서울', '세종 고운동', '부산')"},
+                "location": {"type": "STRING", "description": "조회할 지역명 (예: '서울', '세종 고운동', '부산'). 생략하거나 '현재 위치'를 넘기면 현재 위치 자동 감지"},
                 "is_forecast": {"type": "BOOLEAN", "description": "내일/모레 예보이면 true, 현재 날씨면 false"},
             },
-            "required": ["location"],
         },
     },
     {
@@ -217,6 +222,44 @@ GEMINI_TOOL_DECLARATIONS = [
             "required": ["target"],
         },
     },
+    {
+        "name": "get_current_location",
+        "description": "사용자가 거주지를 직접 지정하지 않았을 때 현재 PC 네트워크 기준 지역/도시를 자동으로 확인합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        },
+    },
+    {
+        "name": "add_watchlist",
+        "description": "사용자의 관심 주식 종목 목록에 하나 이상의 종목을 추가합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "stocks": {"type": "STRING", "description": "추가할 종목명 (예: '삼성중공업' 또는 '삼성전자, SK하이닉스')"}
+            },
+            "required": ["stocks"],
+        },
+    },
+    {
+        "name": "remove_watchlist",
+        "description": "사용자의 관심 주식 종목 목록에서 특정 종목을 제거합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "stocks": {"type": "STRING", "description": "삭제할 종목명 (예: '삼성전자' 또는 '카카오, 네이버')"}
+            },
+            "required": ["stocks"],
+        },
+    },
+    {
+        "name": "list_watchlist",
+        "description": "현재 등록된 사용자 관심 주식 종목 목록 전체를 조회합니다.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        },
+    },
 ]
 
 
@@ -321,12 +364,23 @@ def execute_agent_tool(
         return web_res.get("content") or f"NOT_FOUND: {analysis_error or '종목 기술적 데이터를 찾지 못했습니다.'}"
 
     if name == "get_weather":
-        location = str(args.get("location", "서울")).strip() or "서울"
+        raw_loc = str(args.get("location", "") or "").strip()
+        auto_aliases = {"", "현재 위치", "내 위치", "여기", "우리 동네", "우리동네", "현위치", "current", "here", "my location"}
+        auto_prefix = ""
+        if raw_loc.lower() in auto_aliases:
+            location, src = detect_current_location()
+            _status(f"📍 현재 위치({location}) 날씨를 확인하는 중입니다...")
+            auto_prefix = f"[자동 감지 위치: {location} ({src})]\n"
+        else:
+            location = raw_loc
+            _status(f"🌤 '{location}' 날씨를 확인하는 중입니다...")
         is_forecast = bool(args.get("is_forecast", False))
         weather_query = f"{location} {'내일 ' if is_forecast else ''}날씨".strip()
-        _status(f"🌤 '{location}' 날씨를 확인하는 중입니다...")
         res = web_search_with_status(weather_query)
-        return res.get("content") or f"NOT_FOUND: '{location}' 날씨 정보를 찾지 못했습니다."
+        content = res.get("content")
+        if content:
+            return f"{auto_prefix}{content}"
+        return f"NOT_FOUND: '{location}' 날씨 정보를 찾지 못했습니다."
 
     if name == "search_web":
         query = str(args.get("query", "")).strip()
@@ -469,5 +523,41 @@ def execute_agent_tool(
             return open_url_or_safe_app(target)
         except Exception as exc:
             return f"ERROR: {exc}"
+
+    if name == "get_current_location":
+        _status("📍 현재 위치 정보를 확인하는 중입니다...")
+        loc, src = detect_current_location()
+        return f"CURRENT_LOCATION: {loc} (source={src})"
+
+    if name == "add_watchlist":
+        stocks = str(args.get("stocks", "")).strip()
+        _status("⭐ 관심 종목을 추가하는 중입니다...")
+        try:
+            res = add_watchlist_stocks(stocks)
+            return (
+                f"WATCHLIST_UPDATED: added={res['added']}, already={res['already']}, "
+                f"current={res['all']}"
+            )
+        except Exception as exc:
+            return f"ERROR: {exc}"
+
+    if name == "remove_watchlist":
+        stocks = str(args.get("stocks", "")).strip()
+        _status("⭐ 관심 종목에서 삭제하는 중입니다...")
+        try:
+            res = remove_watchlist_stocks(stocks)
+            return (
+                f"WATCHLIST_UPDATED: removed={res['removed']}, not_found={res['not_found']}, "
+                f"current={res['all']}"
+            )
+        except Exception as exc:
+            return f"ERROR: {exc}"
+
+    if name == "list_watchlist":
+        _status("⭐ 관심 종목 목록을 조회하는 중입니다...")
+        items = list_watchlist_stocks()
+        if not items:
+            return "EMPTY: 등록된 관심 종목이 없습니다."
+        return "WATCHLIST: " + ", ".join(items)
 
     return f"ERROR: 알 수 없는 도구입니다 ({name})."

@@ -61,6 +61,8 @@ class UiOffscreenTests(unittest.TestCase):
 
                     # New tool HUD tags
                     self.assertEqual(win._map_status_to_core_tag("🧠 기억 저장 중"), "MEMORY // CORE")
+                    self.assertEqual(win._map_status_to_core_tag("📍 현재 위치 날씨"), "SCANNING // LOCATION")
+                    self.assertEqual(win._map_status_to_core_tag("⭐ 관심 종목 조회"), "WATCHLIST // MARKET")
                     self.assertEqual(win._map_status_to_core_tag("💾 파일 저장 중"), "WRITING // FILE")
                     self.assertEqual(win._map_status_to_core_tag("📋 클립보드 읽기"), "READING // CLIPBOARD")
                     self.assertEqual(win._map_status_to_core_tag("🚀 앱 실행"), "LAUNCHING // ACTION")

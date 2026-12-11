@@ -29,6 +29,7 @@ from core.settings import (
 )
 from services.memory_service import format_memories_for_prompt
 from services.schedule_service import list_schedules
+from services.watchlist_service import format_watchlist_for_prompt
 from services.search_facade import (
     is_everything_available,
     resolve_file_selection_command,
@@ -89,11 +90,15 @@ class ChatResponseWorker(QThread):
         return self._http
 
     def _effective_system_prompt(self) -> str:
-        """Return system prompt enriched with persistent long-term user memories."""
+        """Return system prompt enriched with persistent memories and stock watchlist."""
+        sections = [self.system_prompt]
         mem_block = format_memories_for_prompt()
-        if not mem_block:
-            return self.system_prompt
-        return f"{self.system_prompt}\n\n{mem_block}"
+        if mem_block:
+            sections.append(mem_block)
+        watchlist_block = format_watchlist_for_prompt()
+        if watchlist_block:
+            sections.append(watchlist_block)
+        return "\n\n".join(sections)
 
     def _supports_ollama_tools(self) -> bool:
         """Check whether the configured Ollama model supports native tool calling."""

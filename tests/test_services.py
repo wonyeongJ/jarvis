@@ -15,7 +15,15 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from core.json_store import load_json_list, save_json_atomic
-from services import file_action_service, memory_service, schedule_service, voice_service, weather_formatter
+from services import (
+    file_action_service,
+    location_service,
+    memory_service,
+    schedule_service,
+    voice_service,
+    watchlist_service,
+    weather_formatter,
+)
 
 
 class JsonStoreTests(unittest.TestCase):
@@ -119,6 +127,59 @@ class FileActionAndVoiceTests(unittest.TestCase):
         )
         self.assertIn("5°C", direct)
         self.assertIn("출처: https://example.com", direct)
+
+
+class WatchlistServiceTests(unittest.TestCase):
+    def test_watchlist_add_dedup_remove_and_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wl_file = Path(tmp) / "watchlist.json"
+            with patch.object(watchlist_service, "_get_watchlist_file", return_value=wl_file):
+                res1 = watchlist_service.add_watchlist_stocks("삼성중공업, SK하이닉스")
+                self.assertEqual(res1["added"], ["삼성중공업", "SK하이닉스"])
+                self.assertEqual(res1["all"], ["삼성중공업", "SK하이닉스"])
+
+                res2 = watchlist_service.add_watchlist_stocks("SK하이닉스, NAVER")
+                self.assertEqual(res2["added"], ["NAVER"])
+                self.assertEqual(res2["already"], ["SK하이닉스"])
+                self.assertIn("삼성중공업, SK하이닉스, NAVER", watchlist_service.format_watchlist_for_prompt())
+
+                rm = watchlist_service.remove_watchlist_stocks("SK하이닉스")
+                self.assertEqual(rm["removed"], ["SK하이닉스"])
+                self.assertEqual(watchlist_service.list_watchlist_stocks(), ["삼성중공업", "NAVER"])
+
+
+class LocationServiceTests(unittest.TestCase):
+    def test_location_ip_api_ipinfo_and_offline_fallback(self):
+        location_service.clear_location_cache()
+
+        fake_ko = unittest.mock.MagicMock(status_code=200)
+        fake_ko.json.return_value = {"status": "success", "regionName": "세종특별자치시", "city": "세종"}
+        with patch("services.location_service.requests.get", return_value=fake_ko):
+            loc, src = location_service.detect_current_location(force_refresh=True)
+        self.assertEqual(loc, "세종")
+        self.assertEqual(src, "ip-api")
+
+        location_service.clear_location_cache()
+        fake_district = unittest.mock.MagicMock(status_code=200)
+        fake_district.json.return_value = {"status": "success", "regionName": "대전", "city": "Seo-gu"}
+        with patch("services.location_service.requests.get", return_value=fake_district):
+            loc_d, src_d = location_service.detect_current_location(force_refresh=True)
+        self.assertEqual(loc_d, "대전 서구")
+        self.assertEqual(src_d, "ip-api")
+
+        location_service.clear_location_cache()
+        fake_en = unittest.mock.MagicMock(status_code=200)
+        fake_en.json.return_value = {"region": "Gyeonggi-do", "city": "Suwon"}
+        with patch("services.location_service.requests.get", side_effect=[RuntimeError("down"), fake_en]):
+            loc2, src2 = location_service.detect_current_location(force_refresh=True)
+        self.assertEqual(loc2, "경기도 수원")
+        self.assertEqual(src2, "ipinfo")
+
+        location_service.clear_location_cache()
+        with patch("services.location_service.requests.get", side_effect=RuntimeError("offline")):
+            loc3, src3 = location_service.detect_current_location(force_refresh=True)
+        self.assertEqual(loc3, "서울")
+        self.assertEqual(src3, "fallback")
 
 
 if __name__ == "__main__":
