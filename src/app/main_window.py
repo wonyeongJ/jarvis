@@ -87,6 +87,7 @@ from ui.widgets import (
     ChatMessageBubble,
     FileSearchResultsBubble,
     HomeDashboardWidget,
+    JarvisCoreVisualizer,
     RegexTestPanel,
 )
 
@@ -169,6 +170,7 @@ class JarvisMainWindow(QMainWindow):
         self._stream_flush_timer = QTimer(self)
         self._stream_flush_timer.timeout.connect(self._flush_stream_update)
         self._stream_render_count = 0
+        self._stream_received_tokens = False
 
         self._build_ui()
         self._init_system_tray()
@@ -403,7 +405,10 @@ class JarvisMainWindow(QMainWindow):
         self.chat_list.setStyleSheet(CHAT_LIST_STYLE)
         self.chat_list.itemClicked.connect(self.load_selected_chat)
         self.chat_list.mouseMoveEvent = self._show_chat_list_tooltip
-        sidebar_layout.addWidget(self.chat_list)
+        sidebar_layout.addWidget(self.chat_list, 1)
+
+        self.core_visualizer = JarvisCoreVisualizer()
+        sidebar_layout.addWidget(self.core_visualizer, 0)
 
         delete_chat_button = QPushButton("선택 채팅 삭제")
         delete_chat_button.setCursor(Qt.PointingHandCursor)
@@ -742,7 +747,30 @@ class JarvisMainWindow(QMainWindow):
         self.response_worker.pc_failed.connect(self.handle_pc_search_failure)
         self.response_worker.file_action.connect(self.handle_file_action_request)
         self.stop_button.show()
+        self._stream_received_tokens = False
+        self.core_visualizer.set_state("scanning", "ANALYZING // CORE")
         self.response_worker.start()
+
+    def _map_status_to_core_tag(self, message: str) -> str:
+        """워커 상태 메시지를 비주얼라이저용 짧은 HUD 태그로 변환합니다."""
+        msg = message or ""
+        if "📈" in msg:
+            return "SCANNING // MARKET"
+        if "🔎" in msg:
+            return "SCANNING // PC_INDEX"
+        if "📚" in msg:
+            return "SCANNING // RAG_DOCS"
+        if "🌐" in msg:
+            return "SCANNING // WEB"
+        if "📅" in msg:
+            return "SCANNING // SCHEDULE"
+        if "📄" in msg:
+            return "READING // FILE"
+        if "🗂" in msg:
+            return "ANALYZING // FOLDER"
+        if "🌤" in msg:
+            return "SCANNING // WEATHER"
+        return "SCANNING // CORE"
 
     def _is_active_worker(self) -> bool:
         """시그널을 보낸 워커가 현재 유효하고 취소되지 않았는지 확인합니다."""
@@ -770,6 +798,7 @@ class JarvisMainWindow(QMainWindow):
                 self._remove_pending_status_bubble()
         else:
             self._remove_pending_status_bubble()
+        self.core_visualizer.set_state("standby")
         self._restore_input_ready_state()
 
     def _remove_pending_status_bubble(self):
@@ -845,6 +874,9 @@ class JarvisMainWindow(QMainWindow):
                 bubble.set_model_label(model_label)
                 bubble.setProperty("model_label", model_label) # 상태 저장을 위해 속성으로도 저장
 
+        self._stream_received_tokens = True
+        self.core_visualizer.set_state("responding", "SPEAKING // ACTIVE")
+        self.core_visualizer.pulse_activity(1.15)
         self.stream_state.append_chunk(token)
         if not self._stream_flush_timer.isActive():
             self._stream_flush_timer.start(15)  # 15ms 간격으로 더 기민하게 반응
@@ -853,6 +885,7 @@ class JarvisMainWindow(QMainWindow):
         """Show a temporary search status bubble."""
         if not self._is_active_worker():
             return
+        self.core_visualizer.set_state("scanning", self._map_status_to_core_tag(message))
         # 이미 상태 말풍선이 있으면 새로 만들지 않고 텍스트만 갱신(깜빡임 방지)
         if self.stream_state.bubble:
             self.stream_state.render_to_bubble(message)
@@ -874,6 +907,7 @@ class JarvisMainWindow(QMainWindow):
         else:
             self._remove_pending_status_bubble()
             self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
+            self.core_visualizer.trigger_complete_flash()
             self._restore_input_ready_state()
 
         self.scroll_to_bottom()
@@ -888,6 +922,7 @@ class JarvisMainWindow(QMainWindow):
             return
         self._remove_pending_status_bubble()
         self.append_assistant_message(message)
+        self.core_visualizer.set_state("standby")
         self._restore_input_ready_state()
 
     def handle_file_action_request(self, action, path):
@@ -994,6 +1029,11 @@ class JarvisMainWindow(QMainWindow):
 
         self.scroll_to_bottom()
         self._restore_input_ready_state()
+        if self._stream_received_tokens:
+            self.core_visualizer.trigger_complete_flash()
+        else:
+            self.core_visualizer.trigger_response_burst()
+        self._stream_received_tokens = False
         self.save_current_chat()
         self.reload_chat_list()
         self._refresh_dashboard_telemetry()
@@ -1122,6 +1162,8 @@ class JarvisMainWindow(QMainWindow):
         if self.reindex_worker and self.reindex_worker.isRunning():
             self.reindex_worker.quit()
             self.reindex_worker.wait(1000)
+        if hasattr(self, "core_visualizer"):
+            self.core_visualizer.stop_animation()
         if self.tray_icon:
             self.tray_icon.hide()
         super().closeEvent(event)

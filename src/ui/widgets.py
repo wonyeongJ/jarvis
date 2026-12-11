@@ -5,13 +5,14 @@
 """
 
 import datetime
+import math
 import os
 import re
 
 import markdown2
 from pygments.formatters import HtmlFormatter
 from PyQt5.QtCore import QObject, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrlQuery, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QFont, QPainter, QPen, QPolygonF
+from PyQt5.QtGui import QColor, QCursor, QFont, QPainter, QPen, QPolygonF, QRadialGradient
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -768,6 +769,317 @@ class ArcReactorWidget(QWidget):
         r_core = r_dot * 0.5
         painter.setBrush(glow)
         painter.drawEllipse(QRectF(cx - r_core, cy - r_core, r_core * 2, r_core * 2))
+
+
+class JarvisCoreVisualizer(QFrame):
+    """사이드바 좌측 하단에 배치되는 반응형 Jarvis 홀로그램 코어 비주얼라이저입니다."""
+
+    _DEFAULT_STATUS = {
+        "standby": "CORE // STANDBY",
+        "scanning": "SCANNING // ACTIVE",
+        "responding": "SPEAKING // ACTIVE",
+        "complete": "CORE // SYNCED",
+    }
+
+    def __init__(self, parent=None):
+        """애니메이션 상태, 타이머, 카드 스타일을 초기화합니다."""
+        super().__init__(parent)
+        self.setObjectName("JarvisCoreCard")
+        self.setFixedHeight(164)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Jarvis 코어 상태 모니터 (클릭 시 펄스 테스트)")
+        self.setStyleSheet(
+            "QFrame#JarvisCoreCard { background: #061122; border: 1px solid #1E4976; border-radius: 12px; }"
+            "QFrame#JarvisCoreCard:hover { border: 1px solid #38BDF8; }"
+        )
+
+        self._state = "standby"
+        self._status_text = self._DEFAULT_STATUS["standby"]
+        self._angle = 0.0
+        self._phase = 0.0
+        self._speed = 0.9
+        self._energy = 0.15
+        self._scan_wave = 0.0
+        self._flash = 0.0
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+
+        self._burst_timer = QTimer(self)
+        self._burst_timer.setSingleShot(True)
+        self._burst_timer.timeout.connect(self._on_burst_timeout)
+        self._burst_phase = "idle"
+
+    def set_state(self, state: str, status_text: str | None = None):
+        """비주얼라이저 동작 상태와 하단 HUD 상태 문자열을 갱신합니다."""
+        if state not in self._DEFAULT_STATUS:
+            state = "standby"
+        if state in ("scanning", "responding"):
+            self._burst_timer.stop()
+            self._burst_phase = "idle"
+        self._state = state
+        self._status_text = status_text or self._DEFAULT_STATUS[state]
+        if state == "scanning":
+            self._energy = max(self._energy, 0.72)
+        elif state == "responding":
+            self._energy = max(self._energy, 1.0)
+        self.update()
+
+    def pulse_activity(self, intensity: float = 1.0):
+        """토큰 수신/도구 호출 시 방사형 음파와 발광 에너지를 즉각 증폭합니다."""
+        self._energy = min(1.35, max(self._energy, float(intensity)))
+        self.update()
+
+    def trigger_response_burst(self):
+        """단발성 완성 응답 시에도 약 0.95초간 음파 파동 후 완료 플래시로 전환합니다."""
+        self.set_state("responding", "SPEAKING // ACTIVE")
+        self.pulse_activity(1.25)
+        self._burst_phase = "complete_next"
+        self._burst_timer.start(950)
+
+    def trigger_complete_flash(self):
+        """응답 완료 시 시안/에메랄드 플래시를 발광한 뒤 대기 상태로 복귀합니다."""
+        self._state = "complete"
+        self._status_text = self._DEFAULT_STATUS["complete"]
+        self._flash = 1.0
+        self._burst_phase = "standby_next"
+        self._burst_timer.start(800)
+        self.update()
+
+    def _on_burst_timeout(self):
+        """원샷 버스트 타이머 만료 시 다음 상태로 부드럽게 넘깁니다."""
+        if self._burst_phase == "complete_next":
+            self.trigger_complete_flash()
+        elif self._burst_phase == "standby_next":
+            self._burst_phase = "idle"
+            self.set_state("standby")
+
+    def stop_animation(self):
+        """창 종료 시 모든 애니메이션 타이머를 정리합니다."""
+        self._timer.stop()
+        self._burst_timer.stop()
+
+    def showEvent(self, event):
+        """위젯이 보일 때만 30fps 애니메이션 타이머를 가동합니다."""
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event):
+        """위젯이 숨겨질 때 애니메이션 타이머를 멈춥니다."""
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def mousePressEvent(self, event):
+        """클릭 시 코어 펄스 반응을 보여줍니다."""
+        if event.button() == Qt.LeftButton:
+            self._flash = max(self._flash, 0.65)
+            self.pulse_activity(1.15)
+        super().mousePressEvent(event)
+
+    def _tick(self):
+        """프레임마다 회전 각도·음파 위상·에너지 감쇠를 부드럽게 보간합니다."""
+        target_speed_map = {
+            "standby": 0.9,
+            "scanning": 4.2,
+            "responding": 3.0,
+            "complete": 2.0,
+        }
+        target_energy_map = {
+            "standby": 0.16,
+            "scanning": 0.72,
+            "responding": 0.95,
+            "complete": 0.55,
+        }
+        target_speed = target_speed_map.get(self._state, 0.9)
+        target_energy = target_energy_map.get(self._state, 0.16)
+
+        self._speed += (target_speed - self._speed) * 0.14
+        self._energy += (target_energy - self._energy) * 0.10
+        self._angle = (self._angle + self._speed) % 360.0
+        self._phase += 0.14 if self._state in ("scanning", "responding") else 0.06
+
+        if self._state == "scanning":
+            self._scan_wave = (self._scan_wave + 0.025) % 1.0
+        else:
+            self._scan_wave = 0.0
+
+        if self._flash > 0.0:
+            self._flash = max(0.0, self._flash - 0.045)
+
+        self.update()
+
+    @staticmethod
+    def _clamp_alpha(value: float) -> int:
+        return max(0, min(255, int(value)))
+
+    def paintEvent(self, event):
+        """홀로그램 코너 브래킷, 글로우, 음파 스펙트럼, 아크 리액터, 반짝임, 상태바를 그립니다."""
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        w = float(self.width())
+        h = float(self.height())
+        cx = w / 2.0
+        cy = h * 0.43
+        base_r = min(w * 0.30, h * 0.27)
+        if base_r <= 8.0:
+            return
+
+        is_active = self._state in ("scanning", "responding") or self._flash > 0.05
+        cyan = QColor("#38BDF8")
+        amber = QColor("#F59E0B")
+        emerald = QColor("#34D399")
+        glow_white = QColor("#E0F2FE")
+
+        # 1. 4모서리 HUD 브래킷
+        bracket_color = QColor(56, 189, 248, 210 if is_active else 95)
+        painter.setPen(QPen(bracket_color, 1.4))
+        m = 7.0
+        b = 10.0
+        corners = [
+            (m, m, m + b, m, m, m + b),
+            (w - m, m, w - m - b, m, w - m, m + b),
+            (m, h - m, m + b, h - m, m, h - m - b),
+            (w - m, h - m, w - m - b, h - m, w - m, h - m - b),
+        ]
+        for x0, y0, x1, y1, x2, y2 in corners:
+            painter.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+            painter.drawLine(QPointF(x0, y0), QPointF(x2, y2))
+
+        # 2. 중앙 방사형 홀로그램 글로우
+        pulse_glow = 0.5 + 0.5 * math.sin(self._phase * 1.4)
+        glow_alpha = self._clamp_alpha(40 + self._energy * 75 + self._flash * 95 + pulse_glow * 18)
+        grad = QRadialGradient(QPointF(cx, cy), base_r * 1.75)
+        if self._state == "complete" and self._flash > 0.2:
+            grad.setColorAt(0.0, QColor(52, 211, 153, glow_alpha))
+        elif self._state == "scanning":
+            grad.setColorAt(0.0, QColor(245, 158, 11, self._clamp_alpha(glow_alpha * 0.65)))
+            grad.setColorAt(0.45, QColor(56, 189, 248, self._clamp_alpha(glow_alpha * 0.55)))
+        else:
+            grad.setColorAt(0.0, QColor(56, 189, 248, glow_alpha))
+        grad.setColorAt(1.0, QColor(4, 11, 22, 0))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(grad)
+        painter.drawEllipse(QRectF(cx - base_r * 1.75, cy - base_r * 1.75, base_r * 3.5, base_r * 3.5))
+
+        # 3. 스캔 레이더 / 완료 플래시 파동 링
+        if self._state == "scanning":
+            wave_r = base_r * (0.9 + self._scan_wave * 0.85)
+            wave_alpha = self._clamp_alpha((1.0 - self._scan_wave) * 180)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(56, 189, 248, wave_alpha), 1.4))
+            painter.drawEllipse(QRectF(cx - wave_r, cy - wave_r, wave_r * 2, wave_r * 2))
+
+        if self._flash > 0.02:
+            flash_r = base_r * (0.95 + (1.0 - self._flash) * 0.8)
+            flash_alpha = self._clamp_alpha(self._flash * 210)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(52, 211, 153, flash_alpha), 1.8))
+            painter.drawEllipse(QRectF(cx - flash_r, cy - flash_r, flash_r * 2, flash_r * 2))
+
+        # 4. 28개 방사형 홀로그램 스펙트럼 바 (답변·스캔 시 리듬감 있게 출렁임)
+        num_bars = 28
+        r_spec = base_r + 3.5
+        for i in range(num_bars):
+            theta = (2.0 * math.pi * i) / num_bars
+            if self._state == "responding":
+                wave = 0.5 + 0.35 * math.sin(i * 0.65 + self._phase * 2.5) + 0.25 * math.cos(i * 1.15 - self._phase * 2.1)
+                bar_len = 3.0 + max(0.0, wave) * (13.0 * min(1.3, self._energy))
+                bar_color = QColor("#FBBF24") if i % 7 == 0 and wave > 0.72 else QColor(56, 189, 248, self._clamp_alpha(150 + wave * 95))
+            elif self._state == "scanning":
+                sweep_diff = math.cos(theta - math.radians(self._angle * 2.2))
+                bar_len = 3.0 + max(0.0, sweep_diff) ** 2 * 10.5
+                bar_color = QColor(245, 158, 11, self._clamp_alpha(110 + max(0.0, sweep_diff) * 140)) if sweep_diff > 0.45 else QColor(56, 189, 248, 120)
+            else:
+                breath = 0.5 + 0.5 * math.sin(i * 0.45 + self._phase)
+                bar_len = 2.0 + breath * 3.0
+                bar_color = QColor(56, 189, 248, self._clamp_alpha(80 + breath * 65))
+
+            cos_t = math.cos(theta)
+            sin_t = math.sin(theta)
+            p1 = QPointF(cx + r_spec * cos_t, cy + r_spec * sin_t)
+            p2 = QPointF(cx + (r_spec + bar_len) * cos_t, cy + (r_spec + bar_len) * sin_t)
+            painter.setPen(QPen(bar_color, 1.8 if self._state == "responding" else 1.4, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(p1, p2)
+
+        # 5. 아크 리액터 동심원 링 & 스타크 삼각형 코어
+        painter.setBrush(Qt.NoBrush)
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(self._angle)
+        outer_pen = QPen(cyan, 2.0)
+        outer_pen.setDashPattern([5, 3])
+        painter.setPen(outer_pen)
+        painter.drawEllipse(QRectF(-base_r, -base_r, base_r * 2, base_r * 2))
+        painter.restore()
+
+        r_mid = base_r * 0.73
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(-self._angle * 0.75)
+        mid_pen = QPen(amber, 1.6)
+        mid_pen.setDashPattern([6, 4])
+        painter.setPen(mid_pen)
+        painter.drawEllipse(QRectF(-r_mid, -r_mid, r_mid * 2, r_mid * 2))
+        painter.restore()
+
+        r_in = base_r * 0.49
+        painter.setPen(QPen(cyan, 1.8))
+        painter.drawEllipse(QRectF(cx - r_in, cy - r_in, r_in * 2, r_in * 2))
+
+        r_tri = base_r * 0.35
+        triangle = QPolygonF([
+            QPointF(cx, cy - r_tri),
+            QPointF(cx + r_tri * 0.866, cy + r_tri * 0.5),
+            QPointF(cx - r_tri * 0.866, cy + r_tri * 0.5),
+        ])
+        painter.setPen(QPen(cyan, 1.5))
+        painter.drawPolygon(triangle)
+
+        r_dot = base_r * (0.14 + 0.03 * math.sin(self._phase * 2.2))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(emerald if self._state == "complete" and self._flash > 0.3 else cyan)
+        painter.drawEllipse(QRectF(cx - r_dot, cy - r_dot, r_dot * 2, r_dot * 2))
+        painter.setBrush(glow_white)
+        painter.drawEllipse(QRectF(cx - r_dot * 0.48, cy - r_dot * 0.48, r_dot * 0.96, r_dot * 0.96))
+
+        # 6. 궤도를 도는 반짝임 에너지 입자 6개
+        sparkle_r = base_r * 1.18
+        for k in range(6):
+            ang = math.radians(self._angle * (1.1 if k % 2 == 0 else -0.8) + k * 60.0)
+            twinkle = 0.5 + 0.5 * math.sin(self._phase * (2.2 + k * 0.35) + k * 1.3)
+            alpha = self._clamp_alpha((70 + self._energy * 165) * twinkle)
+            sx = cx + sparkle_r * math.cos(ang)
+            sy = cy + sparkle_r * math.sin(ang)
+            sr = 1.4 + twinkle * (1.8 if is_active else 0.9)
+            painter.setBrush(QColor(224, 242, 254, alpha) if k % 2 == 0 else QColor(251, 191, 36, alpha))
+            painter.drawEllipse(QRectF(sx - sr, sy - sr, sr * 2, sr * 2))
+
+        # 7. 하단 HUD 상태 텍스트 + 라이브 인디케이터 점
+        status_y = h - 18.0
+        dot_color = (
+            amber if self._state == "scanning"
+            else cyan if self._state == "responding"
+            else emerald
+        )
+        dot_alpha = self._clamp_alpha(150 + 105 * math.sin(self._phase * 2.6))
+        dot_c = QColor(dot_color)
+        dot_c.setAlpha(dot_alpha)
+
+        painter.setFont(QFont("Consolas", 9, QFont.Bold))
+        fm = painter.fontMetrics()
+        text_w = fm.horizontalAdvance(self._status_text)
+        total_w = text_w + 12.0
+        start_x = (w - total_w) / 2.0
+
+        painter.setBrush(dot_c)
+        painter.drawEllipse(QRectF(start_x, status_y - 3.5, 6.0, 6.0))
+
+        painter.setPen(QColor("#BAE6FD") if not is_active else QColor("#F0F9FF"))
+        painter.drawText(QRectF(start_x + 11.0, status_y - 10.0, text_w + 8.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, self._status_text)
 
 
 class BlueprintGridWidget(QWidget):
