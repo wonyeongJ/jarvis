@@ -415,8 +415,8 @@ def run_stock_quote(query: str) -> tuple[Optional[str], Optional[str]]:
 
     if yf is None:
         yf, import_error = _import_yfinance()
-        if import_error:
-            return None, import_error
+        if import_error or yf is None:
+            return None, import_error or "`yfinance` 패키지를 불러오지 못했습니다."
 
     try:
         df = yf.Ticker(ticker_code).history(period="5d", interval="1d")
@@ -457,8 +457,8 @@ def run_stock_quote(query: str) -> tuple[Optional[str], Optional[str]]:
 
 def run_technical_analysis(query: str) -> tuple[Optional[str], Optional[str]]:
     yf, import_error = _import_yfinance()
-    if import_error:
-        return None, import_error
+    if import_error or yf is None:
+        return None, import_error or "`yfinance` 패키지를 불러오지 못했습니다."
 
     ticker_code, company_name = _resolve_ticker(query, yf=yf)
     if not ticker_code:

@@ -1,0 +1,5 @@
+project-includes = ["src", "scripts", "tests"]
+project-excludes = ["venv", "dist", "build", "data", "**/__pycache__"]
+search-path = ["src"]
+python-version = "3.12"
+replace-imports-with-any = ["PyQt5", "PyQt5.*", "sip", "send2trash"]
