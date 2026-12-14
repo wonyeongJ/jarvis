@@ -24,7 +24,11 @@ from services.search_facade import (
     search_local_files,
     web_search_with_status,
 )
-from services.stock_analysis_service import run_stock_quote, run_technical_analysis
+from services.stock_analysis_service import (
+    fetch_naver_stock_news,
+    run_stock_quote,
+    run_technical_analysis,
+)
 from services.watchlist_service import (
     add_watchlist_stocks,
     list_watchlist_stocks,
@@ -385,9 +389,16 @@ def execute_agent_tool(
     if name == "search_web":
         query = str(args.get("query", "")).strip()
         _status(f"🌐 '{query}' 웹 검색 중입니다...")
+        sections: list[str] = []
+        if any(k in query for k in ("급등", "급락", "주가", "주식", "특징주", "호재", "악재", "공시", "뉴스", "이유", "원인")):
+            stock_news, _news_err = fetch_naver_stock_news(query, limit=5)
+            if stock_news:
+                sections.append(stock_news)
         res = web_search_with_status(query)
         if res.get("content"):
-            return truncate_text(res["content"], MAX_SEARCH_RESULT_CHARS)
+            sections.append(res["content"])
+        if sections:
+            return truncate_text("\n\n".join(sections), MAX_SEARCH_RESULT_CHARS)
         errors = res.get("errors") or ["검색 결과 없음"]
         return "NOT_FOUND: " + " | ".join(errors)
 

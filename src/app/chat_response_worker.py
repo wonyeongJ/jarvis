@@ -56,7 +56,7 @@ from services.weather_formatter import (
 
 MAX_HISTORY_MESSAGES = 10
 MAX_PRIOR_ASSISTANT_CHARS = 1500
-MAX_TOOL_STEPS = 4
+MAX_TOOL_STEPS = 6
 
 
 class ChatResponseWorker(QThread):
@@ -375,6 +375,99 @@ class ChatResponseWorker(QThread):
             on_pc_items=lambda items: setattr(self, "_collected_pc_items", items),
         )
 
+    def _build_tool_synthesis_prompt(
+        self,
+        last_user_message: str,
+        now_str: str,
+        tool_logs: list[str],
+    ) -> str:
+        """Compile gathered tool outputs into a plain-text synthesis prompt without functionCall parts."""
+        joined = truncate_text("\n\n".join(tool_logs), MAX_SEARCH_RESULT_CHARS * 2)
+        return (
+            f"[현재 시각: {now_str}]\n\n"
+            f"마스터 질문: {last_user_message}\n\n"
+            "[수집된 검색/조회 결과]\n"
+            f"{joined}\n\n"
+            "---\n"
+            "위 조회 결과만 근거로 마스터의 질문에 명확하고 깔끔한 한국어로 답변해 주세요. "
+            "내부 도구/함수 이름은 출력하지 말고, 근거 없는 내용은 추측하지 마세요."
+        )
+
+    def _synthesize_gemini_from_tool_logs(
+        self,
+        url: str,
+        effective_prompt: str,
+        last_user_message: str,
+        now_str: str,
+        tool_logs: list[str],
+    ) -> str:
+        """Run one pure-text Gemini generation pass when tool loop stops without text output."""
+        if not tool_logs or self._cancelled:
+            return ""
+        synth_contents = []
+        for msg in self._get_recent_history_messages():
+            synth_contents.append({
+                "role": "user" if msg["role"] == "user" else "model",
+                "parts": [{"text": msg["content"]}],
+            })
+        synth_contents.append({
+            "role": "user",
+            "parts": [{"text": self._build_tool_synthesis_prompt(last_user_message, now_str, tool_logs)}],
+        })
+        payload = {
+            "contents": synth_contents,
+            "systemInstruction": {"parts": [{"text": effective_prompt}]},
+            "generationConfig": {"temperature": 0.4},
+        }
+        response = self._get_session().post(url, json=payload, timeout=120)
+        if self._cancelled:
+            return ""
+        response.raise_for_status()
+        body = response.json()
+        candidates = body.get("candidates") or []
+        if not candidates:
+            return ""
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        return "".join(p.get("text", "") for p in parts if not p.get("thought") and p.get("text")).strip()
+
+    def _synthesize_ollama_from_tool_logs(
+        self,
+        last_user_message: str,
+        now_str: str,
+        tool_logs: list[str],
+    ) -> str:
+        """Run one tools-free Ollama pass to turn collected tool results into final prose."""
+        if not tool_logs or self._cancelled:
+            return ""
+        msgs = [{"role": "system", "content": self._effective_system_prompt()}]
+        msgs.extend(self._get_recent_history_messages())
+        msgs.append({"role": "user", "content": self._build_tool_synthesis_prompt(last_user_message, now_str, tool_logs)})
+        payload = self._build_ollama_payload(msgs, stream=False)
+        response = self._post_ollama_chat(payload, timeout=120, stream=False, raise_for_status=True)
+        body = response.json()
+        return str((body.get("message") or {}).get("content") or "").strip()
+
+    def _execute_tool_with_dedup(
+        self,
+        tool_name: str,
+        tool_args: dict,
+        seen_calls: set[tuple[str, str]],
+        tool_logs: list[str],
+    ) -> str:
+        """Execute a tool once per unique (name, args) pair and record output for synthesis fallback."""
+        try:
+            args_key = json.dumps(tool_args or {}, ensure_ascii=False, sort_keys=True)
+        except Exception:
+            args_key = str(tool_args)
+        call_key = (tool_name, args_key)
+        if call_key in seen_calls:
+            return "ALREADY_CALLED: 이미 동일한 조건으로 조회했습니다. 앞서 반환된 결과를 활용해 답변하세요."
+
+        tool_result = self._execute_gemini_tool(tool_name, tool_args)
+        seen_calls.add(call_key)
+        tool_logs.append(f"[{tool_name}] {truncate_text(tool_result, 1800)}")
+        return tool_result
+
     def _run_gemini_agent_loop(self, last_user_message: str, now_str: str) -> bool:
         """Gemini Native Function Calling 에이전트 루프를 실행합니다."""
         api_key = get_gemini_api_key()
@@ -396,8 +489,11 @@ class ChatResponseWorker(QThread):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent?key={api_key}"
         effective_prompt = self._effective_system_prompt()
         session = self._get_session()
+        seen_calls: set[tuple[str, str]] = set()
+        tool_logs: list[str] = []
 
         try:
+            final_text = ""
             for step in range(MAX_TOOL_STEPS + 1):
                 if self._cancelled:
                     return True
@@ -425,12 +521,17 @@ class ChatResponseWorker(QThread):
                 if function_calls and step < MAX_TOOL_STEPS:
                     gemini_contents.append(content_obj)
                     response_parts = []
-                    for fc in function_calls:
+                    for idx, fc in enumerate(function_calls):
                         if self._cancelled:
                             return True
                         tool_name = fc.get("name", "")
                         tool_args = fc.get("args") or {}
-                        tool_result = self._execute_gemini_tool(tool_name, tool_args)
+                        tool_result = self._execute_tool_with_dedup(tool_name, tool_args, seen_calls, tool_logs)
+                        if step == MAX_TOOL_STEPS - 1 and idx == len(function_calls) - 1:
+                            tool_result += (
+                                "\n\n[안내: 이번이 마지막 도구 결과입니다. "
+                                "추가 도구를 호출하지 말고 지금까지 수집한 정보만으로 즉시 답변을 작성하세요.]"
+                            )
                         response_parts.append({
                             "functionResponse": {
                                 "name": tool_name,
@@ -442,16 +543,27 @@ class ChatResponseWorker(QThread):
 
                 text_parts = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
                 final_text = "".join(text_parts).strip()
+                break
 
-                if self._cancelled:
-                    return True
-                if self._collected_pc_items:
-                    self.pc_result.emit(self._collected_pc_items)
-
-                self._emit_final_response(final_text)
+            if self._cancelled:
                 return True
 
-            self._emit_final_response("응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
+            if not final_text and tool_logs:
+                self.search_status.emit("📝 수집한 정보를 정리하고 있습니다...")
+                final_text = self._synthesize_gemini_from_tool_logs(
+                    url,
+                    effective_prompt,
+                    last_user_message,
+                    now_str,
+                    tool_logs,
+                )
+
+            if self._cancelled:
+                return True
+            if self._collected_pc_items:
+                self.pc_result.emit(self._collected_pc_items)
+
+            self._emit_final_response(final_text or "응답을 생성하지 못했습니다. 다시 한 번 요청해 주세요.")
             return True
 
         except Exception as error:
@@ -478,6 +590,8 @@ class ChatResponseWorker(QThread):
         if self.attached_images:
             user_msg["images"] = [img["data"] for img in self.attached_images]
         ollama_messages.append(user_msg)
+        seen_calls: set[tuple[str, str]] = set()
+        tool_logs: list[str] = []
 
         for step in range(MAX_TOOL_STEPS + 1):
             if self._cancelled:
@@ -514,7 +628,7 @@ class ChatResponseWorker(QThread):
             tool_calls = msg.get("tool_calls") or []
             if tool_calls and step < MAX_TOOL_STEPS:
                 ollama_messages.append(msg)
-                for tc in tool_calls:
+                for idx, tc in enumerate(tool_calls):
                     if self._cancelled:
                         return True
                     fn = tc.get("function") or {}
@@ -527,7 +641,12 @@ class ChatResponseWorker(QThread):
                             tool_args = {}
                     else:
                         tool_args = raw_args
-                    tool_result = self._execute_gemini_tool(tool_name, tool_args)
+                    tool_result = self._execute_tool_with_dedup(tool_name, tool_args, seen_calls, tool_logs)
+                    if step == MAX_TOOL_STEPS - 1 and idx == len(tool_calls) - 1:
+                        tool_result += (
+                            "\n\n[안내: 이번이 마지막 도구 결과입니다. "
+                            "추가 도구를 호출하지 말고 지금까지 수집한 정보만으로 즉시 답변을 작성하세요.]"
+                        )
                     ollama_messages.append({
                         "role": "tool",
                         "content": tool_result,
@@ -536,6 +655,11 @@ class ChatResponseWorker(QThread):
                 continue
 
             final_text = (msg.get("content") or "").strip()
+            if not final_text and tool_logs:
+                try:
+                    final_text = self._synthesize_ollama_from_tool_logs(last_user_message, now_str, tool_logs)
+                except Exception:
+                    final_text = ""
             if self._collected_pc_items:
                 self.pc_result.emit(self._collected_pc_items)
             if final_text:

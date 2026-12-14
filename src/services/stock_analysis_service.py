@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 from typing import Optional
+from urllib.parse import quote
 
 import requests
 
@@ -178,11 +179,41 @@ def _extract_stock_candidate(query: str) -> str:
         "현재가", "알려줘", "조회해줘", "보여줘", "어때", "얼마야", "얼마",
         "주식", "주가", "시세", "종목", "오늘", "현재", "지금", "어제", "전일",
         "그제", "그저께", "해줘", "좀", "rsi", "macd", "볼린저밴드",
+        "급등", "급락", "이유", "원인", "알아와", "뉴스", "속보", "특징주",
+        "호재", "악재", "공시", "왜",
     ]
     for word in noise_words:
         cleaned = re.sub(re.escape(word), " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[?!.,\"'()]", " ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _search_naver_stock_code(query: str) -> tuple[Optional[str], Optional[str]]:
+    """네이버 증권 자동완성 API로 미등록 국내 상장 종목코드를 빠르게 검색합니다."""
+    candidate = _extract_stock_candidate(query)
+    if not candidate or len(candidate) < 2:
+        return None, None
+    try:
+        resp = requests.get(
+            f"https://ac.stock.naver.com/ac?q={quote(candidate)}&target=stock",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=4,
+        )
+        if resp.status_code != 200:
+            return None, None
+        for item in resp.json().get("items") or []:
+            code = str(item.get("code") or "").strip()
+            name = str(item.get("name") or candidate).strip()
+            type_code = str(item.get("typeCode") or "").upper()
+            nation_code = str(item.get("nationCode") or "").upper()
+            if not (code.isdigit() and len(code) == 6):
+                continue
+            if nation_code == "KOR" or type_code in ("KOSPI", "KOSDAQ", "KONEX"):
+                suffix = ".KS" if type_code == "KOSPI" else ".KQ"
+                return f"{code}{suffix}", name
+    except Exception:
+        pass
+    return None, None
 
 
 def _search_ticker_online(query: str, yf) -> tuple[Optional[str], Optional[str]]:
@@ -260,6 +291,9 @@ def _resolve_ticker(query: str, yf=None) -> tuple[Optional[str], Optional[str]]:
             ticker, official_name = _find_best_stock_in_segment(tail)
             if ticker:
                 return ticker, official_name
+            naver_ticker, naver_name = _search_naver_stock_code(tail)
+            if naver_ticker:
+                return naver_ticker, naver_name
             if yf is not None:
                 online_ticker, online_name = _search_ticker_online(tail, yf)
                 if online_ticker:
@@ -268,6 +302,10 @@ def _resolve_ticker(query: str, yf=None) -> tuple[Optional[str], Optional[str]]:
     ticker, official_name = _find_best_stock_in_segment(text)
     if ticker:
         return ticker, official_name
+
+    naver_ticker, naver_name = _search_naver_stock_code(text)
+    if naver_ticker:
+        return naver_ticker, naver_name
 
     if yf is not None:
         return _search_ticker_online(text, yf)
@@ -367,6 +405,60 @@ def _fetch_naver_domestic_quote(ticker_code: str, fallback_name: str) -> Optiona
         "traded_at": str(data.get("localTradedAt") or ""),
         "is_index": is_index,
     }
+
+
+def fetch_naver_stock_news(query: str, limit: int = 5) -> tuple[Optional[str], Optional[str]]:
+    """네이버 증권 종목 뉴스 API에서 특정 국내 상장 종목의 최신 기사 요약을 가져옵니다."""
+    ticker_code, company_name = _resolve_ticker(query, yf=None)
+    if not ticker_code or not ticker_code.endswith((".KS", ".KQ")):
+        return None, None
+
+    code = ticker_code.split(".", 1)[0]
+    try:
+        resp = requests.get(
+            f"https://m.stock.naver.com/api/news/stock/{code}?pageSize={limit}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=4,
+        )
+        if resp.status_code != 200:
+            return None, f"네이버 종목뉴스 HTTP {resp.status_code}"
+        payload = resp.json()
+    except Exception as exc:
+        return None, f"네이버 종목뉴스 오류: {exc}"
+
+    raw_items: list[dict] = []
+    if isinstance(payload, list):
+        for group in payload:
+            if isinstance(group, dict) and isinstance(group.get("items"), list):
+                raw_items.extend(group["items"])
+            elif isinstance(group, dict) and group.get("title"):
+                raw_items.append(group)
+
+    lines: list[str] = []
+    seen_titles: set[str] = set()
+    for it in raw_items:
+        title = " ".join(str(it.get("title") or "").split())
+        if not title or title.lower() in seen_titles:
+            continue
+        seen_titles.add(title.lower())
+        dt_raw = str(it.get("datetime") or "").strip()
+        if len(dt_raw) >= 12 and dt_raw[:12].isdigit():
+            dt_fmt = f"{dt_raw[:4]}-{dt_raw[4:6]}-{dt_raw[6:8]} {dt_raw[8:10]}:{dt_raw[10:12]}"
+        else:
+            dt_fmt = dt_raw
+        office = str(it.get("officeName") or "").strip()
+        body = " ".join(str(it.get("body") or "").split())[:110]
+        prefix = f"[{dt_fmt} {office}]".strip() if (dt_fmt or office) else ""
+        line = f"- {prefix} {title}".strip()
+        if body:
+            line += f" — {body}"
+        lines.append(line)
+        if len(lines) >= limit:
+            break
+
+    if not lines:
+        return None, "네이버 종목뉴스: 관련 기사가 없습니다."
+    return f"[NAVER_STOCK_NEWS ({company_name} {code})]\n" + "\n".join(lines), None
 
 
 def _format_quote_line(ticker_code: str, value: float, signed: bool = False) -> str:

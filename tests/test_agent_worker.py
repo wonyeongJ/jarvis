@@ -106,6 +106,53 @@ class AgentWorkerTests(unittest.TestCase):
         # Only 2 HTTP calls total: 1 failed Gemini + 1 failed Ollama (no duplicate offline retry!)
         self.assertEqual(fake_session.post.call_count, 2)
 
+    def test_gemini_max_tool_steps_triggers_clean_text_synthesis_and_dedup(self):
+        w = ChatResponseWorker(
+            [{"role": "user", "text": "리가캠바이오 급등 이유 알아와"}],
+            "gemini",
+            "gemini-2.5-flash",
+            "SYS",
+        )
+        outputs = []
+        w.finished.connect(outputs.append)
+
+        fc_payload = {
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{"functionCall": {"name": "read_clipboard", "args": {}}}],
+                }
+            }]
+        }
+        fc_resp = MagicMock(status_code=200)
+        fc_resp.json.return_value = fc_payload
+
+        synth_resp = MagicMock(status_code=200)
+        synth_resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{"text": "수집한 자료 기준 요약 답변입니다."}],
+                }
+            }]
+        }
+
+        fake_session = MagicMock()
+        # MAX_TOOL_STEPS (6) + 1 loop steps all return functionCall, then final synthesis returns clean text
+        fake_session.post.side_effect = [fc_resp] * 7 + [synth_resp]
+
+        with patch.object(w, "_get_session", return_value=fake_session), patch(
+            "app.chat_response_worker.get_gemini_api_key", return_value="fake-key"
+        ), patch.object(w, "_execute_gemini_tool", return_value="CLIP_NEWS_DATA") as mock_tool:
+            w.run()
+
+        self.assertEqual(outputs, ["수집한 자료 기준 요약 답변입니다."])
+        # Duplicate identical read_clipboard calls must only execute once across all loop steps
+        self.assertEqual(mock_tool.call_count, 1)
+        last_call_json = fake_session.post.call_args_list[-1].kwargs["json"]
+        self.assertNotIn("tools", last_call_json)
+        self.assertIn("수집된 검색/조회 결과", last_call_json["contents"][-1]["parts"][0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

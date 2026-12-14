@@ -23,6 +23,7 @@ from services import (
     stock_analysis_service,
     voice_service,
     watchlist_service,
+    web_search_service,
     weather_formatter,
 )
 
@@ -230,6 +231,58 @@ class StockQuoteTests(unittest.TestCase):
         self.assertIsNone(idx_err)
         self.assertIn("5,164.32pt", idx_text)
         self.assertIn("+100.00pt (+1.97%)", idx_text)
+
+    def test_naver_autocomplete_stock_news_and_google_news_rss(self):
+        ac_resp = unittest.mock.MagicMock(status_code=200)
+        ac_resp.json.return_value = {
+            "items": [
+                {"code": "141080", "name": "리가켐바이오", "typeCode": "KOSDAQ", "nationCode": "KOR"}
+            ]
+        }
+        news_resp = unittest.mock.MagicMock(status_code=200)
+        news_resp.json.return_value = [
+            {
+                "items": [
+                    {
+                        "datetime": "202612141100",
+                        "officeName": "아주경제",
+                        "title": "[특징주] 리가켐바이오 15% 급등",
+                        "body": "차세대 ADC 플랫폼 비임상 성과 공개",
+                    }
+                ]
+            }
+        ]
+        with patch("services.stock_analysis_service.requests.get", side_effect=[ac_resp, ac_resp, news_resp]):
+            ticker, name = stock_analysis_service._search_naver_stock_code("리가캠바이오 급등 이유")
+            self.assertEqual(ticker, "141080.KQ")
+            self.assertEqual(name, "리가켐바이오")
+
+            news_text, news_err = stock_analysis_service.fetch_naver_stock_news("리가켐바이오", limit=3)
+            self.assertIsNone(news_err)
+            self.assertIn("[NAVER_STOCK_NEWS (리가켐바이오 141080)]", news_text)
+            self.assertIn("리가켐바이오 15% 급등", news_text)
+
+        rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss><channel>
+          <item>
+            <title>옛날 기사 - 신문A</title>
+            <pubDate>Sun, 13 Dec 2026 10:00:00 GMT</pubDate>
+          </item>
+          <item>
+            <title>방금 나온 속보 - 신문B</title>
+            <pubDate>Mon, 14 Dec 2026 02:35:00 GMT</pubDate>
+          </item>
+        </channel></rss>"""
+        rss_resp = unittest.mock.MagicMock(status_code=200, text=rss_xml)
+        with patch("services.web_search_service.requests.get", return_value=rss_resp):
+            rss_res = web_search_service.web_search_with_status("리가켐바이오 급등 이유")
+        self.assertEqual(rss_res["provider"], "google_news_rss")
+        self.assertIn("[GOOGLE_NEWS_RSS]", rss_res["content"])
+        # Newest article appears before older article, converted to KST
+        self.assertLess(
+            rss_res["content"].index("2026-12-14 11:35 | 방금 나온 속보"),
+            rss_res["content"].index("2026-12-13 19:00 | 옛날 기사"),
+        )
 
 
 if __name__ == "__main__":

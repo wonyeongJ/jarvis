@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import datetime
+import email.utils
 import html as html_lib
 import re
+from urllib.parse import quote
+import xml.etree.ElementTree as ET
+
 import requests
 
 from core.request_routing import should_use_web_search as _route_should_use_web_search
@@ -44,6 +48,93 @@ def _is_weather_query_text(query: str) -> bool:
     """실제 날씨/기온/대기질 질의인지 판별합니다 ('내일 주가', '주말 영화' 오판 방지)."""
     q = query or ""
     return any(k in q for k in _WEATHER_CORE_KEYWORDS)
+
+
+_NEWS_ISSUE_KEYWORDS = (
+    "뉴스", "속보", "이슈", "특징주", "급등", "급락", "상승", "하락",
+    "호재", "악재", "공시", "원인", "이유", "왜", "최신", "실적", "발표", "전망",
+)
+
+
+def _is_news_or_issue_query(query: str) -> bool:
+    """뉴스·시황·급등락 원인처럼 최신 언론 보도가 필요한 질의인지 판별합니다."""
+    q = query or ""
+    return any(k in q for k in _NEWS_ISSUE_KEYWORDS)
+
+
+def search_google_news_rss(query: str, max_results: int = 8) -> tuple[str | None, str | None]:
+    """Google News 한국어 RSS에서 최신순 뉴스 헤드라인을 조회합니다."""
+    raw = (query or "").strip()
+    if not raw:
+        return None, "Google News: 검색어가 비어 있습니다."
+
+    cleaned = re.sub(
+        r"(알아와|알려줘|이유|원인|왜|무엇인지|뭐야|좀|해줘)",
+        " ",
+        raw,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    candidates = [raw]
+    if cleaned and cleaned != raw and len(cleaned) >= 2:
+        candidates.append(cleaned)
+
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    last_error = None
+    for q_text in candidates:
+        url = f"https://news.google.com/rss/search?q={quote(q_text)}&hl=ko&gl=KR&ceid=KR:ko"
+        try:
+            resp = requests.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=5,
+            )
+            if resp.status_code != 200:
+                last_error = f"Google News HTTP {resp.status_code}"
+                continue
+            root = ET.fromstring(resp.text)
+            items = root.findall(".//item")
+            if not items:
+                last_error = "Google News: 검색 결과 없음"
+                continue
+
+            parsed: list[tuple[float, str, str]] = []
+            for item in items:
+                title = " ".join((item.findtext("title") or "").split())
+                pub_raw = (item.findtext("pubDate") or "").strip()
+                if not title:
+                    continue
+                ts = 0.0
+                dt_label = pub_raw
+                if pub_raw:
+                    try:
+                        dt = email.utils.parsedate_to_datetime(pub_raw)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=datetime.timezone.utc)
+                        ts = dt.timestamp()
+                        dt_label = dt.astimezone(kst).strftime("%Y-%m-%d %H:%M")
+                    except Exception:
+                        pass
+                parsed.append((ts, dt_label, title))
+
+            parsed.sort(key=lambda row: row[0], reverse=True)
+            lines: list[str] = []
+            seen_titles: set[str] = set()
+            for _ts, dt_label, title in parsed:
+                norm_title = title.lower()
+                if norm_title in seen_titles:
+                    continue
+                seen_titles.add(norm_title)
+                lines.append(f"- {dt_label} | {title}" if dt_label else f"- {title}")
+                if len(lines) >= max_results:
+                    break
+
+            if lines:
+                return "[GOOGLE_NEWS_RSS]\n" + "\n".join(lines), None
+            last_error = "Google News: 파싱 가능한 기사 없음"
+        except Exception as exc:
+            last_error = f"Google News 오류: {exc}"
+
+    return None, last_error or "Google News: 결과를 가져오지 못했습니다."
 
 
 def _extract_weather_location_tokens(query: str) -> list[str]:
@@ -492,6 +583,13 @@ def web_search_with_status(query, max_results=3):
                 return {"content": "\n".join(lines), "provider": "open_meteo", "errors": []}
         except Exception as error:
             collected_errors.append(f"[예보 Open-Meteo] {error}")
+
+    # 뉴스·급등락·이슈 질문은 오래된 블로그 대신 최신 언론 RSS(Google News)를 최우선 조회합니다.
+    if not is_weather_query and _is_news_or_issue_query(query):
+        rss_result, rss_error = search_google_news_rss(query, max_results=8)
+        if rss_result:
+            return {"content": rss_result, "provider": "google_news_rss", "errors": []}
+        collected_errors.append(f"[0단계 Google News RSS] {rss_error}")
 
     naver_result, naver_error = search_naver_direct(query)
     if naver_result:
