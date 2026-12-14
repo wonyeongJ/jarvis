@@ -6,11 +6,14 @@ This module keeps stock parsing deterministic:
 """
 from __future__ import annotations
 
+import datetime
 import importlib
 import re
 import subprocess
 import sys
 from typing import Optional
+
+import requests
 
 
 KOREAN_STOCK_MAP: dict[str, tuple[str, str]] = {
@@ -38,7 +41,7 @@ KOREAN_STOCK_MAP: dict[str, tuple[str, str]] = {
     "신한지주": ("055550.KS", "신한지주"),
     "네이버": ("035420.KS", "NAVER"),
     "naver": ("035420.KS", "NAVER"),
-    "카카오": ("035720.KQ", "카카오"),
+    "카카오": ("035720.KS", "카카오"),
     "현대차": ("005380.KS", "현대차"),
     "기아": ("000270.KS", "기아"),
     "코스피": ("^KS11", "KOSPI"),
@@ -293,14 +296,127 @@ def _calc_bollinger(close, period: int = 20, std_mult: float = 2.0):
     return sma + std_mult * std, sma, sma - std_mult * std
 
 
-def run_stock_quote(query: str) -> tuple[Optional[str], Optional[str]]:
-    yf, import_error = _import_yfinance()
-    if import_error:
-        return None, import_error
+def _parse_naver_number(raw_value: object) -> Optional[float]:
+    """Parse comma-formatted numbers returned by Naver Finance APIs."""
+    text = str(raw_value or "").replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
 
-    ticker_code, company_name = _resolve_ticker(query, yf=yf)
+
+def _fetch_naver_domestic_quote(ticker_code: str, fallback_name: str) -> Optional[dict]:
+    """Fetch real-time KRX stock or index quote from Naver Finance mobile JSON API."""
+    is_index = ticker_code in ("^KS11", "^KQ11")
+    if is_index:
+        index_code = "KOSPI" if ticker_code == "^KS11" else "KOSDAQ"
+        url = f"https://m.stock.naver.com/api/index/{index_code}/basic"
+    elif ticker_code.endswith((".KS", ".KQ")):
+        code = ticker_code.split(".", 1)[0]
+        url = f"https://m.stock.naver.com/api/stock/{code}/basic"
+    else:
+        return None
+
+    try:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=4,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+    except Exception:
+        return None
+
+    price = _parse_naver_number(data.get("closePrice"))
+    if price is None or price <= 0:
+        return None
+
+    raw_change_str = str(data.get("compareToPreviousClosePrice") or "").strip()
+    raw_ratio_str = str(data.get("fluctuationsRatio") or "").strip()
+    change_val = _parse_naver_number(raw_change_str)
+    ratio_val = _parse_naver_number(raw_ratio_str)
+    change_abs = abs(change_val) if change_val is not None else 0.0
+    ratio_abs = abs(ratio_val) if ratio_val is not None else 0.0
+
+    comp_obj = data.get("compareToPreviousPrice") or {}
+    comp_code = str(comp_obj.get("code") or "")
+    comp_name = str(comp_obj.get("name") or "").upper()
+
+    if comp_code == "3" or comp_name == "UNCHANGED":
+        sign = 0.0
+    elif (
+        comp_code in ("4", "5")
+        or comp_name in ("FALLING", "LOWER_LIMIT")
+        or raw_change_str.startswith("-")
+        or raw_ratio_str.startswith("-")
+    ):
+        sign = -1.0
+    else:
+        sign = 1.0
+
+    return {
+        "name": str(data.get("stockName") or fallback_name).strip() or fallback_name,
+        "price": price,
+        "change": sign * change_abs,
+        "change_pct": sign * ratio_abs,
+        "market_status": str(data.get("marketStatus") or "").upper(),
+        "traded_at": str(data.get("localTradedAt") or ""),
+        "is_index": is_index,
+    }
+
+
+def _format_quote_line(ticker_code: str, value: float, signed: bool = False) -> str:
+    """Format domestic stock (KRW), domestic index (pt), or US equity ($) values."""
+    if ticker_code in ("^KS11", "^KQ11"):
+        return f"{value:+,.2f}pt" if signed else f"{value:,.2f}pt"
+    is_us = ticker_code.isalpha() and len(ticker_code) <= 5 and not ticker_code.startswith("^")
+    if is_us:
+        return f"{value:+.2f}" if signed else f"${value:,.2f}"
+    return f"{value:+,.0f}원" if signed else f"{value:,.0f}원"
+
+
+def run_stock_quote(query: str) -> tuple[Optional[str], Optional[str]]:
+    ticker_code, company_name = _resolve_ticker(query, yf=None)
+    yf = None
+    if not ticker_code:
+        yf, import_error = _import_yfinance()
+        if import_error:
+            return None, import_error
+        ticker_code, company_name = _resolve_ticker(query, yf=yf)
+
     if not ticker_code:
         return None, "종목명을 인식하지 못했습니다. 예: '삼성전자 주가 알려줘'"
+
+    is_yesterday = "어제" in query or "전일" in query
+    is_day_before = "그제" in query or "그저께" in query
+
+    if not is_yesterday and not is_day_before:
+        live = _fetch_naver_domestic_quote(ticker_code, company_name or ticker_code)
+        if live is not None:
+            is_open = live["market_status"] == "OPEN"
+            traded_hm = ""
+            m_time = re.search(r"T(\d{2}:\d{2})", live.get("traded_at") or "")
+            if m_time:
+                traded_hm = f" {m_time.group(1)}"
+            base_label = "현재가(장중 실시간" if is_open else "현재가(최근 종가"
+            time_label = f"{base_label}{traded_hm})"
+            price_str = _format_quote_line(ticker_code, live["price"], signed=False)
+            delta_str = _format_quote_line(ticker_code, live["change"], signed=True)
+            text = (
+                f"[{live['name']} ({ticker_code})]\n"
+                f"{time_label}: {price_str}\n"
+                f"직전 거래일 대비: {delta_str} ({live['change_pct']:+.2f}%)"
+            )
+            return text, None
+
+    if yf is None:
+        yf, import_error = _import_yfinance()
+        if import_error:
+            return None, import_error
 
     try:
         df = yf.Ticker(ticker_code).history(period="5d", interval="1d")
@@ -308,17 +424,13 @@ def run_stock_quote(query: str) -> tuple[Optional[str], Optional[str]]:
             return None, "가격 데이터를 가져오지 못했습니다."
 
         close = df["Close"]
-        
-        is_yesterday = "어제" in query or "전일" in query
-        is_day_before = "그제" in query or "그저께" in query
-        
         if is_day_before and len(close) > 3:
-            target_date = df.index[-3].strftime('%Y-%m-%d')
+            target_date = df.index[-3].strftime("%Y-%m-%d")
             current = float(close.iloc[-3])
             prev = float(close.iloc[-4])
             time_label = f"그제({target_date}) 종가"
         elif is_yesterday and len(close) > 2:
-            target_date = df.index[-2].strftime('%Y-%m-%d')
+            target_date = df.index[-2].strftime("%Y-%m-%d")
             current = float(close.iloc[-2])
             prev = float(close.iloc[-3])
             time_label = f"어제({target_date}) 종가"
@@ -330,13 +442,8 @@ def run_stock_quote(query: str) -> tuple[Optional[str], Optional[str]]:
         change = current - prev
         change_pct = (change / prev * 100) if prev else 0.0
 
-        is_us = ticker_code.isalpha() and len(ticker_code) <= 5 and not ticker_code.startswith("^")
-        if is_us:
-            price = f"${current:,.2f}"
-            delta = f"{change:+.2f}"
-        else:
-            price = f"{current:,.0f}원"
-            delta = f"{change:+,.0f}원"
+        price = _format_quote_line(ticker_code, current, signed=False)
+        delta = _format_quote_line(ticker_code, change, signed=True)
 
         text = (
             f"[{company_name} ({ticker_code})]\n"
@@ -362,11 +469,28 @@ def run_technical_analysis(query: str) -> tuple[Optional[str], Optional[str]]:
         if df.empty:
             return None, "가격 데이터를 가져오지 못했습니다."
 
-        close = df["Close"]
-        current = float(close.iloc[-1])
-        prev = float(close.iloc[-2])
-        change = current - prev
-        change_pct = (change / prev) * 100 if prev else 0.0
+        close = df["Close"].copy()
+        live = _fetch_naver_domestic_quote(ticker_code, company_name or ticker_code)
+        if live is not None:
+            company_name = live["name"]
+            current = float(live["price"])
+            change = float(live["change"])
+            change_pct = float(live["change_pct"])
+            # Sync today's live price into close series for up-to-date RSI/MACD/BB/MA
+            today_kst = datetime.datetime.now().strftime("%Y-%m-%d")
+            last_bar_date = df.index[-1].strftime("%Y-%m-%d")
+            if last_bar_date == today_kst:
+                close.iloc[-1] = current
+            else:
+                import pandas as pd  # type: ignore
+
+                next_idx = df.index[-1] + pd.Timedelta(days=1)
+                close = pd.concat([close, pd.Series([current], index=[next_idx])])
+        else:
+            current = float(close.iloc[-1])
+            prev = float(close.iloc[-2])
+            change = current - prev
+            change_pct = (change / prev) * 100 if prev else 0.0
 
         rsi_val = float(_calc_rsi(close).iloc[-1])
         macd_line, signal_line, hist = _calc_macd(close)

@@ -87,6 +87,35 @@ class UiOffscreenTests(unittest.TestCase):
                         self.assertEqual(len(loaded), 1)
                         self.assertEqual(loaded[0]["bytes"], img_bytes)
 
+                    # First finalized assistant bubble must NOT stay temp=True or vanish on next turn
+                    with patch("app.main_window.ChatResponseWorker") as mock_worker_cls:
+                        mock_w1 = MagicMock()
+                        mock_w1.isRunning.return_value = False
+                        mock_w1._cancelled = False
+                        mock_w1.provider = "gemini"
+                        mock_w1.model_name = "gemini-2.5-flash"
+                        mock_w1.regex_mode = False
+                        mock_w2 = MagicMock()
+                        mock_w2.isRunning.return_value = False
+                        mock_w2._cancelled = False
+                        mock_w2.provider = "gemini"
+                        mock_w2.model_name = "gemini-2.5-flash"
+                        mock_w2.regex_mode = False
+                        mock_worker_cls.side_effect = [mock_w1, mock_w2]
+
+                        win._submit_user_request("브리핑 실행", display_text="☀️ 오늘의 브리핑 실행")
+                        win.response_worker = mock_w1
+                        win.handle_response_finished("첫 번째 브리핑 답변 내용")
+                        first_bubble = win.chat_layout.itemAt(win.chat_layout.count() - 2).widget()
+                        self.assertFalse(first_bubble.property("temp"))
+
+                        win._submit_user_request("두 번째 질문")
+                        remaining_texts = [
+                            getattr(win.chat_layout.itemAt(i).widget(), "text", "")
+                            for i in range(win.chat_layout.count() - 1)
+                        ]
+                        self.assertIn("첫 번째 브리핑 답변 내용", remaining_texts)
+
                     # Retiring active worker unlocks input and stops burst state
                     fake_worker = MagicMock()
                     fake_worker.isRunning.return_value = True

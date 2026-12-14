@@ -933,6 +933,7 @@ class JarvisMainWindow(QMainWindow):
             ):
                 stopped_text = f"{partial_text}\n\n_(응답 생성이 중지되었습니다.)_"
                 self.stream_state.render_to_bubble(stopped_text)
+                self.stream_state.bubble.setProperty("temp", False)
                 self.stream_state.reset_stream()
                 self.chat_session.append_assistant_message(stopped_text)
                 self.save_current_chat()
@@ -1136,6 +1137,7 @@ class JarvisMainWindow(QMainWindow):
                 self.stream_state.bubble.set_model_label(model_label)
                 self.stream_state.bubble.setProperty("model_label", model_label)
             self.stream_state.render_to_bubble(response)
+            self.stream_state.bubble.setProperty("temp", False)
             self.stream_state.reset_stream()
             self.chat_session.append_assistant_message(response)
         else:

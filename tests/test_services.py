@@ -20,6 +20,7 @@ from services import (
     location_service,
     memory_service,
     schedule_service,
+    stock_analysis_service,
     voice_service,
     watchlist_service,
     weather_formatter,
@@ -180,6 +181,55 @@ class LocationServiceTests(unittest.TestCase):
             loc3, src3 = location_service.detect_current_location(force_refresh=True)
         self.assertEqual(loc3, "서울")
         self.assertEqual(src3, "fallback")
+
+
+class StockQuoteTests(unittest.TestCase):
+    def test_naver_domestic_quote_parsing_and_run_stock_quote(self):
+        rising_resp = unittest.mock.MagicMock(status_code=200)
+        rising_resp.json.return_value = {
+            "stockName": "삼성전자",
+            "closePrice": "178,500",
+            "compareToPreviousClosePrice": "2,600",
+            "fluctuationsRatio": "1.48",
+            "compareToPreviousPrice": {"code": "2", "name": "RISING"},
+            "marketStatus": "OPEN",
+            "localTradedAt": "2026-12-14T09:20:00+09:00",
+        }
+        with patch("services.stock_analysis_service.requests.get", return_value=rising_resp):
+            quote_text, err = stock_analysis_service.run_stock_quote("삼성전자 주가")
+        self.assertIsNone(err)
+        self.assertIn("178,500원", quote_text)
+        self.assertIn("+2,600원 (+1.48%)", quote_text)
+        self.assertIn("장중 실시간 09:20", quote_text)
+
+        falling_resp = unittest.mock.MagicMock(status_code=200)
+        falling_resp.json.return_value = {
+            "stockName": "카카오",
+            "closePrice": "45,000",
+            "compareToPreviousClosePrice": "1,500",
+            "fluctuationsRatio": "3.23",
+            "compareToPreviousPrice": {"code": "5", "name": "FALLING"},
+            "marketStatus": "CLOSE",
+        }
+        with patch("services.stock_analysis_service.requests.get", return_value=falling_resp):
+            parsed = stock_analysis_service._fetch_naver_domestic_quote("035720.KS", "카카오")
+        self.assertEqual(parsed["change"], -1500.0)
+        self.assertEqual(parsed["change_pct"], -3.23)
+
+        kospi_resp = unittest.mock.MagicMock(status_code=200)
+        kospi_resp.json.return_value = {
+            "stockName": "코스피",
+            "closePrice": "5,164.32",
+            "compareToPreviousClosePrice": "100.00",
+            "fluctuationsRatio": "1.97",
+            "compareToPreviousPrice": {"code": "2", "name": "RISING"},
+            "marketStatus": "OPEN",
+        }
+        with patch("services.stock_analysis_service.requests.get", return_value=kospi_resp):
+            idx_text, idx_err = stock_analysis_service.run_stock_quote("코스피 주가")
+        self.assertIsNone(idx_err)
+        self.assertIn("5,164.32pt", idx_text)
+        self.assertIn("+100.00pt (+1.97%)", idx_text)
 
 
 if __name__ == "__main__":
