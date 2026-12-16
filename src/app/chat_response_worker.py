@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import time
 
 import requests
 from PyQt5.QtCore import QThread, pyqtSignal
@@ -20,6 +21,7 @@ from app.agent_tools import (
     normalize_attached_images,
     truncate_text,
 )
+from core.app_logger import get_app_logger
 from core.request_routing import classify_user_request, summarize_project_folder
 from core.settings import (
     get_gemini_api_key,
@@ -57,6 +59,8 @@ from services.weather_formatter import (
 MAX_HISTORY_MESSAGES = 10
 MAX_PRIOR_ASSISTANT_CHARS = 1500
 MAX_TOOL_STEPS = 6
+_RETRYABLE_GEMINI_STATUS = {500, 502, 503, 504}
+_LOGGER = get_app_logger("jarvis.worker")
 
 
 class ChatResponseWorker(QThread):
@@ -393,6 +397,50 @@ class ChatResponseWorker(QThread):
             "내부 도구/함수 이름은 출력하지 말고, 근거 없는 내용은 추측하지 마세요."
         )
 
+    def _post_gemini_with_retry(self, url: str, payload: dict, max_retries: int = 2) -> requests.Response:
+        """Call Gemini endpoint with cancellable backoff retries on transient 5xx responses."""
+        session = self._get_session()
+        last_response = None
+        for attempt in range(max_retries + 1):
+            if self._cancelled:
+                raise InterruptedError("cancelled")
+            response = session.post(url, json=payload, timeout=120)
+            last_response = response
+            if response.status_code not in _RETRYABLE_GEMINI_STATUS:
+                if response.status_code >= 400:
+                    _LOGGER.error(
+                        "Gemini API error status=%s body=%s",
+                        response.status_code,
+                        response.text[:300],
+                    )
+                response.raise_for_status()
+                return response
+
+            _LOGGER.warning(
+                "Gemini transient HTTP %s (attempt %s/%s): %s",
+                response.status_code,
+                attempt + 1,
+                max_retries + 1,
+                response.text[:250],
+            )
+            if attempt >= max_retries:
+                response.raise_for_status()
+
+            self.search_status.emit(
+                f"⏳ Gemini 서버 일시 혼잡({response.status_code}) — 재시도 중 ({attempt + 1}/{max_retries})..."
+            )
+            delay = 1.2 * (attempt + 1)
+            slept = 0.0
+            while slept < delay:
+                if self._cancelled:
+                    raise InterruptedError("cancelled")
+                time.sleep(0.1)
+                slept += 0.1
+
+        assert last_response is not None
+        last_response.raise_for_status()
+        return last_response
+
     def _synthesize_gemini_from_tool_logs(
         self,
         url: str,
@@ -419,10 +467,9 @@ class ChatResponseWorker(QThread):
             "systemInstruction": {"parts": [{"text": effective_prompt}]},
             "generationConfig": {"temperature": 0.4},
         }
-        response = self._get_session().post(url, json=payload, timeout=120)
+        response = self._post_gemini_with_retry(url, payload)
         if self._cancelled:
             return ""
-        response.raise_for_status()
         body = response.json()
         candidates = body.get("candidates") or []
         if not candidates:
@@ -505,10 +552,9 @@ class ChatResponseWorker(QThread):
                 if step < MAX_TOOL_STEPS:
                     payload["tools"] = [{"functionDeclarations": GEMINI_TOOL_DECLARATIONS}]
 
-                response = session.post(url, json=payload, timeout=120)
+                response = self._post_gemini_with_retry(url, payload)
                 if self._cancelled:
                     return True
-                response.raise_for_status()
                 body = response.json()
                 candidates = body.get("candidates") or []
                 if not candidates:
@@ -571,6 +617,7 @@ class ChatResponseWorker(QThread):
                 return True
             from core.settings import get_ollama_model_name
 
+            _LOGGER.warning("Gemini agent loop failed; falling back to Ollama: %s", error)
             error_desc = self._describe_gemini_error(error)
             self.provider = "ollama"
             self.model_name = get_ollama_model_name()

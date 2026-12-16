@@ -66,6 +66,7 @@ hiddenimports = [
     "PyQt5.QtMultimedia",
     "PIL",
     "PIL.Image",
+    "core.app_logger",
     "core.json_store",
     "services.memory_service",
     "services.location_service",

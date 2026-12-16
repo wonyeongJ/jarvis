@@ -280,3 +280,16 @@ BRIEFING_BUTTON_STYLE = """
     QPushButton:hover { background: #143254; border-color: #FBBF24; color: #FFFFFF; }
 """
 
+USER_TOGGLE_BUTTON_STYLE = """
+    QPushButton {
+        background: transparent;
+        color: #7DD3FC;
+        border: none;
+        padding: 2px 6px;
+        font-size: 11px;
+        font-weight: bold;
+    }
+    QPushButton:hover { color: #E0F2FE; text-decoration: underline; }
+"""
+
+

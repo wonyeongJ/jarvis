@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import base64
 import datetime
+import math
 import os
 import re
 
 from PyQt5.QtCore import QBuffer, QIODevice, QRect, QSize, Qt, QThreadPool, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QImage, QPixmap
+from PyQt5.QtGui import QColor, QFont, QImage, QPixmap, QTextDocument, QTextOption
 from PyQt5.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -18,6 +19,7 @@ from PyQt5.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMessageBox,
+    QPushButton,
     QSizePolicy,
     QStyle,
     QStyledItemDelegate,
@@ -53,6 +55,7 @@ from ui.styles import (
     TIMESTAMP_LEFT_STYLE,
     TIMESTAMP_RIGHT_STYLE,
     USER_MESSAGE_STYLE,
+    USER_TOGGLE_BUTTON_STYLE,
 )
 
 
@@ -513,33 +516,57 @@ class ChatMessageBubble(QWidget):
             label_font.setPixelSize(14)
             label.setFont(label_font)
             label.setWordWrap(True)
-            fm = QFontMetrics(label_font)
-            natural_rect = fm.boundingRect(
-                QRect(0, 0, 560, 10000),
-                Qt.TextWordWrap | Qt.TextWrapAnywhere,
-                display_text,
-            )
-            bubble_w = max(84, min(natural_rect.width() + 44, 620))
-            wrapped_rect = fm.boundingRect(
-                QRect(0, 0, max(40, bubble_w - 36), 10000),
-                Qt.TextWordWrap | Qt.TextWrapAnywhere,
-                display_text,
-            )
-            bubble_h = max(42, wrapped_rect.height() + 26)
+            label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+
+            doc = QTextDocument()
+            doc.setDefaultFont(label_font)
+            doc.setDocumentMargin(0)
+            wrap_opt = QTextOption()
+            wrap_opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+            doc.setDefaultTextOption(wrap_opt)
+            doc.setPlainText(display_text)
+
+            bubble_w = max(84, min(int(math.ceil(doc.idealWidth())) + 38, 620))
+            doc.setTextWidth(max(40, bubble_w - 34))
+            doc_height = doc.size().height()
+            full_h = max(42, int(math.ceil(doc_height)) + 26)
+            collapsed_limit = 188
+
             label.setFixedWidth(bubble_w)
-            label.setFixedHeight(bubble_h)
             label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             label.setTextInteractionFlags(Qt.TextSelectableByMouse)
             label.setStyleSheet(USER_MESSAGE_STYLE)
+            self._user_label = label
+            self.expand_button = None
             row.addStretch()
             row.addWidget(label)
             outer.addLayout(row)
+
+            if full_h > collapsed_limit + 24:
+                self._collapsed_height = collapsed_limit
+                self._expanded_height = full_h
+                self._expanded = False
+                self._line_count = max(len(display_text.splitlines()), int(round(doc_height / 20.0)))
+                label.setFixedHeight(self._collapsed_height)
+
+                toggle_row = QHBoxLayout()
+                toggle_row.setContentsMargins(0, 0, 4, 0)
+                toggle_row.addStretch()
+                self.expand_button = QPushButton(f"▼ 전체 보기 ({self._line_count}줄)")
+                self.expand_button.setCursor(Qt.PointingHandCursor)
+                self.expand_button.setStyleSheet(USER_TOGGLE_BUTTON_STYLE)
+                self.expand_button.clicked.connect(self._toggle_user_expand)
+                toggle_row.addWidget(self.expand_button)
+                outer.addLayout(toggle_row)
+            else:
+                label.setFixedHeight(full_h)
 
             time_label = QLabel(time_str)
             time_label.setStyleSheet(TIMESTAMP_RIGHT_STYLE)
             time_label.setAlignment(Qt.AlignRight)
             outer.addWidget(time_label)
         else:
+            self.expand_button = None
             self.browser = AutoTextBrowser()
             self.browser.setHtml(MarkdownRenderer.render(text))
             self.browser.setMaximumWidth(680)
@@ -556,6 +583,19 @@ class ChatMessageBubble(QWidget):
             outer.addWidget(self.time_label)
 
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+
+    def _toggle_user_expand(self):
+        """긴 사용자 질문 말풍선의 접기/전체 보기 상태를 전환합니다."""
+        if not self.expand_button or not hasattr(self, "_user_label"):
+            return
+        self._expanded = not self._expanded
+        target_h = self._expanded_height if self._expanded else self._collapsed_height
+        self._user_label.setFixedHeight(target_h)
+        self.expand_button.setText(
+            "▲ 접기" if self._expanded else f"▼ 전체 보기 ({self._line_count}줄)"
+        )
+        self._user_label.updateGeometry()
+        self.updateGeometry()
 
     def set_model_label(self, label_text):
         """어시스턴트 말풍선의 타임스탬프 앞에 모델 식별자를 추가합니다."""

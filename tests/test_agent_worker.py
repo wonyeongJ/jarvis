@@ -153,6 +153,35 @@ class AgentWorkerTests(unittest.TestCase):
         self.assertNotIn("tools", last_call_json)
         self.assertIn("수집된 검색/조회 결과", last_call_json["contents"][-1]["parts"][0]["text"])
 
+    def test_gemini_503_auto_retry_succeeds_without_fallback(self):
+        w = ChatResponseWorker(
+            [{"role": "user", "text": "테스트 질문"}],
+            "gemini",
+            "gemini-2.5-flash",
+            "SYS",
+        )
+        outputs = []
+        w.finished.connect(outputs.append)
+
+        resp_503 = MagicMock(status_code=503, text="Service Unavailable")
+        resp_200 = MagicMock(status_code=200)
+        resp_200.json.return_value = {
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": "재시도 후 정상 응답입니다."}]}
+            }]
+        }
+        fake_session = MagicMock()
+        fake_session.post.side_effect = [resp_503, resp_200]
+
+        with patch.object(w, "_get_session", return_value=fake_session), patch(
+            "app.chat_response_worker.get_gemini_api_key", return_value="fake-key"
+        ), patch("app.chat_response_worker.time.sleep"):
+            w.run()
+
+        self.assertEqual(outputs, ["재시도 후 정상 응답입니다."])
+        self.assertEqual(w.provider, "gemini")
+        self.assertEqual(fake_session.post.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

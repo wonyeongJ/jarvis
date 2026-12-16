@@ -24,6 +24,7 @@ import app.main_window as main_window_mod
 from app.attachment_controller import AttachmentController
 from app.main_window import JarvisMainWindow
 from repositories.chat_repository import ChatRepository
+from ui.chat_widgets import ChatMessageBubble
 from ui.hud_widgets import JarvisCoreVisualizer
 
 
@@ -46,6 +47,23 @@ class UiOffscreenTests(unittest.TestCase):
         self.assertEqual(vis._burst_phase, "idle")
         vis.stop_animation()
         vis.deleteLater()
+
+    def test_long_user_bubble_expand_and_collapse(self):
+        short_bubble = ChatMessageBubble("짧은 질문입니다.", is_user=True)
+        self.assertIsNone(short_bubble.expand_button)
+        short_bubble.deleteLater()
+
+        long_text = "\n".join(f"{i}. 연속된 영업적자와 실적 악화 및 지배구조 변동 요약 문장입니다." for i in range(1, 22))
+        long_bubble = ChatMessageBubble(long_text, is_user=True)
+        self.assertIsNotNone(long_bubble.expand_button)
+        collapsed_h = long_bubble._user_label.height()
+        long_bubble.expand_button.click()
+        expanded_h = long_bubble._user_label.height()
+        self.assertGreater(expanded_h, collapsed_h)
+        self.assertEqual(long_bubble.expand_button.text(), "▲ 접기")
+        long_bubble.expand_button.click()
+        self.assertEqual(long_bubble._user_label.height(), collapsed_h)
+        long_bubble.deleteLater()
 
     def test_main_window_lifecycle_attachments_and_tags(self):
         with tempfile.TemporaryDirectory() as tmp_chats:
