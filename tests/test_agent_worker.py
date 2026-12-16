@@ -182,6 +182,87 @@ class AgentWorkerTests(unittest.TestCase):
         self.assertEqual(w.provider, "gemini")
         self.assertEqual(fake_session.post.call_count, 2)
 
+    def test_ollama_hollow_wait_promise_falls_back_to_real_search(self):
+        w = ChatResponseWorker(
+            [{"role": "user", "text": "리가켐바이오 왜 떨어지고 있어?"}],
+            "ollama",
+            "gemma4:e4b",
+            "SYS",
+        )
+        outputs = []
+        w.finished.connect(outputs.append)
+
+        # 1st call: Ollama tool loop returns hollow waiting message without tool_calls
+        hollow_resp = MagicMock(status_code=200)
+        hollow_resp.json.return_value = {
+            "message": {
+                "role": "assistant",
+                "content": "웹 검색을 통해 원인을 파악해보겠습니다. 잠시만 기다려 주십시오.",
+                "tool_calls": [],
+            }
+        }
+        # 2nd call: _refine_search_query
+        refine_resp = MagicMock(status_code=200)
+        refine_resp.json.return_value = {"message": {"content": "리가켐바이오 주가 하락 이유"}}
+        # 3rd call: final grounded Ollama stream
+        stream_resp = MagicMock(status_code=200)
+        stream_resp.iter_lines.return_value = [
+            b'{"message": {"content": "\xec\x8b\xa4\xec\xa0\x9c \xea\xb2\x80\xec\x83\x89 \xea\xb8\xb0\xeb\xb0\x98 \xeb\x8b\xb5\xeb\xb3\x80\xec\x9e\x85\xeb\x8b\x88\xeb\x8b\xa4."}, "done": true}'
+        ]
+
+        fake_session = MagicMock()
+        fake_session.post.side_effect = [hollow_resp, refine_resp, stream_resp]
+
+        with patch.object(w, "_get_session", return_value=fake_session), patch(
+            "app.chat_response_worker.fetch_naver_stock_news", return_value=("[NAVER_STOCK_NEWS]\n- 차익실현 매물 출회", None)
+        ), patch(
+            "app.chat_response_worker.web_search_with_status", return_value={"content": "[GOOGLE_NEWS_RSS]\n- 리가켐바이오 하락세", "errors": []}
+        ) as mock_web:
+            w.run()
+
+        self.assertTrue(mock_web.called)
+        self.assertEqual(outputs, ["실제 검색 기반 답변입니다."])
+
+    def test_gemini_hollow_wait_promise_is_nudged_to_call_tool(self):
+        w = ChatResponseWorker(
+            [{"role": "user", "text": "최신 소식 확인해줘"}],
+            "gemini",
+            "gemini-2.5-flash",
+            "SYS",
+        )
+        outputs = []
+        w.finished.connect(outputs.append)
+
+        hollow_resp = MagicMock(status_code=200)
+        hollow_resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{"text": "확인해 보겠습니다. 잠시만 기다려 주십시오."}],
+                }
+            }]
+        }
+        grounded_resp = MagicMock(status_code=200)
+        grounded_resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{"text": "최신 확인 결과입니다."}],
+                }
+            }]
+        }
+
+        fake_session = MagicMock()
+        fake_session.post.side_effect = [hollow_resp, grounded_resp]
+
+        with patch.object(w, "_get_session", return_value=fake_session), patch(
+            "app.chat_response_worker.get_gemini_api_key", return_value="fake-key"
+        ):
+            w.run()
+
+        self.assertEqual(outputs, ["최신 확인 결과입니다."])
+        self.assertEqual(fake_session.post.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

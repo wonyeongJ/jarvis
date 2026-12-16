@@ -41,6 +41,7 @@ from services.search_facade import (
     web_search_with_status,
 )
 from services.stock_analysis_service import (
+    fetch_naver_stock_news,
     is_stock_analysis_query,
     is_stock_price_query,
     run_stock_quote,
@@ -180,7 +181,7 @@ class ChatResponseWorker(QThread):
         # 검색이 필요한 요청일 때만 검색어를 정제해 불필요한 LLM 호출 방지
         needs_query_refine = (
             request_type == "web"
-            or should_use_web_search(last_user_message)
+            or self._needs_live_external_info(last_user_message)
             or is_stock_analysis_query(last_user_message)
             or is_stock_price_query(last_user_message)
         )
@@ -266,7 +267,7 @@ class ChatResponseWorker(QThread):
             self.search_status.emit("🗂 프로젝트 폴더를 분석하는 중입니다...")
             if path_match:
                 search_result = summarize_project_folder(path_match.group(0))
-        elif not search_result and should_use_web_search(refined_query):
+        elif not search_result and self._needs_live_external_info(refined_query):
             if is_stock_analysis_query(refined_query):
                 handled, search_result, request_type = self._handle_stock_or_web_fallback(
                     refined_query, last_user_message, request_type, warn_on_stock_fallback=True
@@ -515,6 +516,43 @@ class ChatResponseWorker(QThread):
         tool_logs.append(f"[{tool_name}] {truncate_text(tool_result, 1800)}")
         return tool_result
 
+    @staticmethod
+    def _looks_like_deferred_promise(text: str) -> bool:
+        """Detect hollow assistant replies that ask the user to wait instead of executing a tool."""
+        normalized = re.sub(r"\s+", " ", (text or "").strip())
+        if not normalized:
+            return False
+        markers = (
+            "잠시만 기다려",
+            "잠시 기다려",
+            "기다려 주십시오",
+            "기다려 주세요",
+            "검색을 통해",
+            "검색해 보겠",
+            "검색해보겠",
+            "확인해 보겠",
+            "확인해보겠",
+            "조회해 보겠",
+            "조회해보겠",
+            "찾아보겠",
+            "파악해 보겠",
+            "파악해보겠",
+            "알아보겠",
+        )
+        return any(m in normalized for m in markers)
+
+    @staticmethod
+    def _needs_live_external_info(query: str) -> bool:
+        """Return True if the prompt asks about live prices, breaking news, or current weather."""
+        q = query or ""
+        if should_use_web_search(q):
+            return True
+        live_triggers = (
+            "급등", "급락", "떨어지", "하락", "오르", "상승",
+            "주가", "주식", "시세", "뉴스", "속보", "공시", "특징주", "이슈", "날씨",
+        )
+        return any(tok in q for tok in live_triggers)
+
     def _run_gemini_agent_loop(self, last_user_message: str, now_str: str) -> bool:
         """Gemini Native Function Calling 에이전트 루프를 실행합니다."""
         api_key = get_gemini_api_key()
@@ -535,9 +573,9 @@ class ChatResponseWorker(QThread):
         gemini_contents.append({"role": "user", "parts": user_parts})
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent?key={api_key}"
         effective_prompt = self._effective_system_prompt()
-        session = self._get_session()
         seen_calls: set[tuple[str, str]] = set()
         tool_logs: list[str] = []
+        deferred_nudged = False
 
         try:
             final_text = ""
@@ -588,7 +626,28 @@ class ChatResponseWorker(QThread):
                     continue
 
                 text_parts = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
-                final_text = "".join(text_parts).strip()
+                candidate_text = "".join(text_parts).strip()
+                if (
+                    not tool_logs
+                    and self._looks_like_deferred_promise(candidate_text)
+                    and not deferred_nudged
+                    and step < MAX_TOOL_STEPS
+                ):
+                    deferred_nudged = True
+                    _LOGGER.info("Gemini emitted deferred-promise text without tool calls; nudging to invoke tool.")
+                    gemini_contents.append(content_obj)
+                    gemini_contents.append({
+                        "role": "user",
+                        "parts": [{
+                            "text": (
+                                "[시스템 안내: '잠시만 기다려 주십시오'처럼 대기 문구만 출력하지 말고, "
+                                "지금 즉시 필요한 도구(search_web, get_stock_quote 등)를 실제로 호출해 결과를 확인한 뒤 답변하세요.]"
+                            )
+                        }],
+                    })
+                    continue
+
+                final_text = candidate_text
                 break
 
             if self._cancelled:
@@ -702,6 +761,15 @@ class ChatResponseWorker(QThread):
                 continue
 
             final_text = (msg.get("content") or "").strip()
+            if not tool_logs and (
+                self._looks_like_deferred_promise(final_text)
+                or self._needs_live_external_info(last_user_message)
+            ):
+                _LOGGER.info(
+                    "Ollama model skipped tools (%s); falling back to deterministic search pipeline.",
+                    self.model_name,
+                )
+                return False
             if not final_text and tool_logs:
                 try:
                     final_text = self._synthesize_ollama_from_tool_logs(last_user_message, now_str, tool_logs)
@@ -743,8 +811,17 @@ class ChatResponseWorker(QThread):
         return response
 
     def _run_web_search_with_direct_answer(self, refined_query, last_user_message):
-        """웹 검색을 수행하고, 날씨/예보 직접 응답이 가능하면 즉시 완료합니다."""
-        search_result = self._run_web_search(refined_query)
+        """웹 검색(및 주식 이슈 시 종목 뉴스 보강)을 수행하고 날씨 직답이 가능하면 즉시 완료합니다."""
+        stock_issue_markers = ("급등", "급락", "떨어지", "하락", "오르", "상승", "주가", "주식", "특징주", "호재", "악재", "공시", "뉴스", "이유", "원인")
+        stock_news = None
+        if any(k in (last_user_message or "") or k in (refined_query or "") for k in stock_issue_markers):
+            stock_news, _ = fetch_naver_stock_news(last_user_message or refined_query, limit=5)
+
+        search_result = self._run_web_search(refined_query) if not stock_news else (web_search_with_status(refined_query).get("content") or None)
+        if stock_news and search_result:
+            search_result = f"{stock_news}\n\n{search_result}"
+        elif stock_news:
+            search_result = stock_news
         if search_result is None:
             return True, None
         direct_forecast_answer = build_direct_forecast_answer(last_user_message, search_result)
