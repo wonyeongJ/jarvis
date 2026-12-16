@@ -26,6 +26,7 @@ from app.main_window import JarvisMainWindow
 from repositories.chat_repository import ChatRepository
 from ui.chat_widgets import ChatMessageBubble
 from ui.hud_widgets import JarvisCoreVisualizer
+from ui.markdown_renderer import MarkdownRenderer
 
 
 class UiOffscreenTests(unittest.TestCase):
@@ -64,6 +65,26 @@ class UiOffscreenTests(unittest.TestCase):
         long_bubble.expand_button.click()
         self.assertEqual(long_bubble._user_label.height(), collapsed_h)
         long_bubble.deleteLater()
+
+    def test_markdown_cuddled_lists_and_line_breaks(self):
+        sample = (
+            "### 1. 📅 오늘 일정\n"
+            "현재 시점 기준 예정된 일정 목록입니다.\n"
+            "- **대표님 소집**: 2026-12-23 16:00\n"
+            "- **연차**: 2026-12-24 09:00\n\n"
+            "첫째 줄\n"
+            "둘째 줄\n\n"
+            "```python\n"
+            "x = 1\n"
+            "```"
+        )
+        html = MarkdownRenderer.render(sample)
+        self.assertIn("<ul>", html)
+        self.assertIn("<li><strong>대표님 소집</strong>", html)
+        self.assertIn("<li><strong>연차</strong>", html)
+        self.assertIn("<br", html)
+        self.assertIn('class="code-wrapper"', html)
+        self.assertIn('class="codehilite"', html)
 
     def test_main_window_lifecycle_attachments_and_tags(self):
         with tempfile.TemporaryDirectory() as tmp_chats:

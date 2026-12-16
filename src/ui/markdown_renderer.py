@@ -24,7 +24,14 @@ class MarkdownRenderer:
         text = re.sub(r"(?<!\]\()(https?://[^\s\)]+)", r"[\1](\1)", text)
         html = markdown2.markdown(
             text,
-            extras=["fenced-code-blocks", "target-blank-links", "tables", "strike"],
+            extras=[
+                "fenced-code-blocks",
+                "target-blank-links",
+                "tables",
+                "strike",
+                "cuddled-lists",
+                "break-on-newline",
+            ],
         )
         style = MarkdownRenderer.formatter.get_style_defs(".codehilite")
         full_style = f"""
@@ -32,6 +39,9 @@ class MarkdownRenderer:
         {style}
         body {{ font-family: 'Segoe UI', sans-serif; font-size: 14px; line-height: 1.6; color: #E0F2FE; }}
         p {{ margin: 4px 0; }}
+        h1, h2, h3 {{ margin-top: 10px; margin-bottom: 4px; }}
+        ul, ol {{ margin-top: 4px; margin-bottom: 6px; padding-left: 18px; }}
+        li {{ margin-top: 2px; margin-bottom: 2px; }}
         blockquote {{ border-left: 3px solid #38BDF8; margin: 6px 0; padding: 4px 12px; color: #BAE6FD; background: #071020; border-radius: 4px; }}
         table {{ border-collapse: collapse; margin: 8px 0; width: 100%; font-size: 13px; }}
         th, td {{ border: 1px solid #1E4976; padding: 6px 10px; text-align: left; }}
