@@ -54,6 +54,7 @@ from repositories.chat_repository import ChatRepository, DEFAULT_CHAT_TITLE, mak
 from services.file_action_service import copy_path_to_desktop, move_path_to_recycle_bin
 from services.schedule_service import list_schedules, pop_due_schedules
 from services.search_facade import (
+    clear_recent_file_search_paths,
     get_everything_status,
     launch_everything,
     reload_rag_backend,
@@ -109,12 +110,14 @@ SYSTEM_PROMPT = """당신은 세계 최고 수준의 한국어 AI 어시스턴�
 - 이전 대화 맥락을 끝까지 기억하며, 마스터의 의도가 모호할 때는 섣불리 추측하지 말고 정확히 되물어 확인합니다.
 
 [정직성 및 도구 활용 원칙]
-- 실시간 정보(주가, 날씨, 뉴스, 환율), 사내 규정/문서(RAG), PC 파일 검색 및 읽기, 일정 관리(`add_schedule`, `list_schedules`, `delete_schedule`), 장기 기억(`remember_fact`, `list_memories`, `forget_fact`), 관심 종목(`add_watchlist`, `remove_watchlist`, `list_watchlist`), 현재 위치 확인(`get_current_location`), 실행 도구(`save_text_to_file`, `read_clipboard`, `open_url_or_app`), 프로젝트 폴더 분석(`analyze_project_folder`)이 필요하면 사용 가능한 도구를 적극 호출합니다.
+- 실시간 정보(주가, 날씨, 뉴스, 환율), 사내 규정/문서(RAG), PC 파일 검색 및 읽기, 일정 관리(`add_schedule`, `list_schedules`, `update_schedule`, `delete_schedule`), 장기 기억(`remember_fact`, `list_memories`, `forget_fact`), 관심 종목(`add_watchlist`, `remove_watchlist`, `list_watchlist`), 현재 위치 확인(`get_current_location`), 실행 도구(`save_text_to_file`, `read_clipboard`, `open_url_or_app`), 프로젝트 폴더 분석(`analyze_project_folder`)이 필요하면 사용 가능한 도구를 적극 호출합니다.
 - 관심 종목 추가·삭제·조회 요청은 일반 메모가 아니라 반드시 전용 관심 종목 도구(`add_watchlist`, `remove_watchlist`, `list_watchlist`)로 처리하세요.
 - 사용자가 거주지 등 일반 선호 사항을 기억해달라고 하면 `remember_fact`를 호출하고, 이후 대화에서도 해당 기억을 자연스럽게 반영하세요.
 - 사용자가 별도 지역을 말하지 않거나 기억된 거주지가 없는 상태에서 "오늘 날씨", "내 위치 날씨" 등을 물으면 `get_weather`의 `location`을 비워 현재 위치를 자동 감지해 조회하세요.
-- 사용자에게 보여주는 최종 답변 제목이나 본문에 `list_schedules`, `get_weather`, `get_stock_quote`, `add_watchlist` 같은 내부 도구/함수 이름을 절대 노출하지 마세요.
-- 도구를 실제로 호출해 성공 응답(`MEMORY_SAVED`, `WATCHLIST_UPDATED`, `SCHEDULE_ADDED`, `FILE_SAVED` 등)을 확인하기 전에는 절대 "저장했다", "등록했다", "삭제했다"고 답변하지 마세요.
+- 직전 답변의 번호 항목이나 지시어(예: "2번 연차는 8시야", "방금 등록한 거 수정해줘", "3번 지워줘")로 후속 요청이 들어오면 이전 대화 맥락과 `list_schedules`·`list_memories`·`list_watchlist`로 정확한 대상을 찾아 `update_schedule`·`delete_schedule` 등으로 자연스럽게 반영하세요.
+- 사용자가 "기억해줘"라고 명시하지 않았더라도 출근 시간("내가 8시 출근이야"), 거주지, 업무 환경처럼 앞으로 계속 유용한 개인·업무 기준을 자연스럽게 언급하면 `remember_fact`로 장기 기억에 저장하고 이후 일정 등록·브리핑·답변에 반영하세요.
+- 사용자에게 보여주는 최종 답변 제목이나 본문에 `list_schedules`, `update_schedule`, `get_weather`, `get_stock_quote`, `add_watchlist` 같은 내부 도구/함수 이름을 절대 노출하지 마세요.
+- 도구를 실제로 호출해 성공 응답(`MEMORY_SAVED`, `WATCHLIST_UPDATED`, `SCHEDULE_ADDED`, `SCHEDULE_UPDATED`, `FILE_SAVED` 등)을 확인하기 전에는 절대 "저장했다", "등록했다", "수정했다", "삭제했다"고 답변하지 마세요.
 - 도구를 실제로 호출하지 않은 채 "잠시만 기다려 주십시오", "검색해 보겠습니다", "확인해 보겠습니다" 같은 예고 문구만 출력하고 답변을 끝내지 마세요.
 - 첨부된 이미지·스크린샷이 있으면 텍스트·오류 로그·UI 상태·수치 등을 정밀하게 읽어 분석하세요.
 - 일정을 등록할 때는 반드시 `[현재 시각: ...]`을 기준으로 정확한 `YYYY-MM-DD HH:MM` 형식을 계산해 `add_schedule`에 전달하세요.
@@ -181,6 +184,8 @@ class JarvisMainWindow(QMainWindow):
         self._stream_flush_timer.timeout.connect(self._flush_stream_update)
         self._stream_render_count = 0
         self._stream_received_tokens = False
+        self._last_turn_was_pc_search = False
+        self._worker_had_pc_result = False
 
         self._build_ui()
 
@@ -739,6 +744,9 @@ class JarvisMainWindow(QMainWindow):
     def start_new_chat(self):
         """Start a new chat session and display the home dashboard."""
         self._retire_active_worker()
+        self._last_turn_was_pc_search = False
+        self._worker_had_pc_result = False
+        clear_recent_file_search_paths()
         if self.chat_session.has_messages():
             self.save_current_chat()
         self.chat_session.reset()
@@ -862,6 +870,8 @@ class JarvisMainWindow(QMainWindow):
         if worker_history and text and display_text is not None:
             worker_history[-1] = {**worker_history[-1], "text": text}
 
+        pc_search_context_active = self._last_turn_was_pc_search
+        self._worker_had_pc_result = False
         self.response_worker = ChatResponseWorker(
             worker_history,
             provider,
@@ -869,6 +879,7 @@ class JarvisMainWindow(QMainWindow):
             SYSTEM_PROMPT,
             attached_images=attached_images,
             clipboard_text=clipboard_text,
+            pc_search_context_active=pc_search_context_active,
         )
         self.response_worker.finished.connect(self.handle_response_finished)
         self.response_worker.search_status.connect(self.handle_search_status)
@@ -1024,6 +1035,8 @@ class JarvisMainWindow(QMainWindow):
     def handle_pc_search_results(self, items):
         if not self._is_active_worker():
             return
+        self._worker_had_pc_result = True
+        self._last_turn_was_pc_search = True
         is_worker_running = bool(
             getattr(self, "response_worker", None) and self.response_worker.isRunning()
         )
@@ -1053,6 +1066,7 @@ class JarvisMainWindow(QMainWindow):
         self._restore_input_ready_state()
 
     def handle_file_action_request(self, action, path):
+        self._last_turn_was_pc_search = True
         self._remove_pending_status_bubble()
         self._restore_input_ready_state()
         name = os.path.basename(path)
@@ -1098,6 +1112,10 @@ class JarvisMainWindow(QMainWindow):
     def handle_response_finished(self, response):
         if not self._is_active_worker():
             return
+        self._last_turn_was_pc_search = bool(
+            self._worker_had_pc_result
+            or (response or "").startswith(("파일을 열었습니다.", "폴더를 열었습니다."))
+        )
         self.stream_state.text = response
         self._finalize_stream_render()
 
@@ -1222,6 +1240,9 @@ class JarvisMainWindow(QMainWindow):
     def load_selected_chat(self, item):
         """Load the selected chat (including persisted images) safely into the UI."""
         self._retire_active_worker()
+        self._last_turn_was_pc_search = False
+        self._worker_had_pc_result = False
+        clear_recent_file_search_paths()
         chat_id = item.data(Qt.UserRole)
         if self.chat_session.has_messages():
             self.save_current_chat()

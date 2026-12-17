@@ -17,6 +17,7 @@ if SRC_DIR not in sys.path:
 from core.json_store import load_json_list, save_json_atomic
 from services import (
     file_action_service,
+    local_file_search_service,
     location_service,
     memory_service,
     schedule_service,
@@ -85,6 +86,46 @@ class ScheduleServiceTests(unittest.TestCase):
                 deleted, del_err = schedule_service.delete_schedule(item["id"])
                 self.assertIsNone(del_err)
                 self.assertEqual(deleted["id"], item["id"])
+
+    def test_schedule_update_by_id_exact_title_and_ambiguity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sch_file = Path(tmp) / "schedules.json"
+            with patch.object(schedule_service, "_get_schedule_file_path", return_value=sch_file):
+                item1, err1 = schedule_service.add_schedule("연차", "2026-12-24 09:00", "")
+                item2, err2 = schedule_service.add_schedule("연차 (쉐보레 서비스센터)", "2026-12-28 09:00", "9시 예약")
+                self.assertIsNone(err1)
+                self.assertIsNone(err2)
+
+                # Mark item1 notified first to ensure rescheduling into future resets notified=False
+                due = schedule_service.pop_due_schedules(datetime.datetime(2026, 12, 24, 9, 5))
+                self.assertEqual([d["id"] for d in due], [item1["id"]])
+
+                # Exact title match targets only "연차" without ambiguity
+                updated, up_err = schedule_service.update_schedule(
+                    "연차",
+                    due_at="2099-12-24 08:00",
+                    memo="8시 출근 기준",
+                )
+                self.assertIsNone(up_err)
+                self.assertEqual(updated["id"], item1["id"])
+                self.assertEqual(updated["due_at"], "2099-12-24 08:00")
+                self.assertEqual(updated["memo"], "8시 출근 기준")
+                self.assertFalse(updated["notified"])
+
+                # Update by exact ID
+                updated2, up_err2 = schedule_service.update_schedule(
+                    item2["id"],
+                    title="연차 - 서비스센터",
+                )
+                self.assertIsNone(up_err2)
+                self.assertEqual(updated2["title"], "연차 - 서비스센터")
+
+                # Ambiguous partial substring across both schedules must report IDs clearly
+                ambig, ambig_err = schedule_service.update_schedule("차", due_at="2099-12-29 09:00")
+                self.assertIsNone(ambig)
+                self.assertIn("일치하는 일정이 여러 개입니다", ambig_err)
+                self.assertIn(item1["id"], ambig_err)
+                self.assertIn(item2["id"], ambig_err)
 
 
 class FileActionAndVoiceTests(unittest.TestCase):
@@ -282,6 +323,47 @@ class StockQuoteTests(unittest.TestCase):
         self.assertLess(
             rss_res["content"].index("2026-12-14 11:35 | 방금 나온 속보"),
             rss_res["content"].index("2026-12-13 19:00 | 옛날 기사"),
+        )
+
+
+class FileSelectionCommandTests(unittest.TestCase):
+    def tearDown(self):
+        local_file_search_service.clear_recent_file_search_paths()
+
+    def test_numbered_non_file_followup_is_never_intercepted(self):
+        local_file_search_service.clear_recent_file_search_paths()
+        self.assertIsNone(
+            local_file_search_service.resolve_file_selection_command("2번 연차는 굳이 따지면 8시야")
+        )
+
+        local_file_search_service.RECENT_FILE_SEARCH_PATHS.extend(
+            [r"C:\docs\report1.pdf", r"C:\docs\report2.pdf"]
+        )
+        msg = "2번 연차는 굳이 따지면 8시야\n내가 8시 출근이야"
+        self.assertIsNone(
+            local_file_search_service.resolve_file_selection_command(msg, allow_implicit_open=True)
+        )
+        self.assertIsNone(
+            local_file_search_service.resolve_file_selection_command(msg, allow_implicit_open=False)
+        )
+
+        # Without active PC search context, bare/short number action requires explicit file keyword
+        self.assertIsNone(
+            local_file_search_service.resolve_file_selection_command("2번 지워줘", allow_implicit_open=False)
+        )
+        self.assertEqual(
+            local_file_search_service.resolve_file_selection_command("2번 파일 삭제해줘", allow_implicit_open=False),
+            r"__DELETE_CONFIRM__C:\docs\report2.pdf",
+        )
+
+        # With active PC search context, short numbered file commands work as expected
+        self.assertEqual(
+            local_file_search_service.resolve_file_selection_command("2번 삭제해줘", allow_implicit_open=True),
+            r"__DELETE_CONFIRM__C:\docs\report2.pdf",
+        )
+        self.assertEqual(
+            local_file_search_service.resolve_file_selection_command("1번 복사해줘", allow_implicit_open=True),
+            r"__COPY_TO_DESKTOP__C:\docs\report1.pdf",
         )
 
 

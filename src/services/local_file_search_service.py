@@ -388,10 +388,46 @@ def search_local_files(keyword):
     return display_items
 
 
-def resolve_file_selection_command(question):
+def clear_recent_file_search_paths() -> None:
+    """최근 PC 파일 검색 결과 경로 캐시를 초기화합니다."""
+    RECENT_FILE_SEARCH_PATHS.clear()
+
+
+def resolve_file_selection_command(question, *, allow_implicit_open=True):
     """최근 파일 검색 결과를 기준으로 번호 후속 명령을 해석합니다."""
-    match = re.search(r"(\d+)번", question)
+    if not RECENT_FILE_SEARCH_PATHS:
+        return None
+
+    stripped = (question or "").strip()
+    match = re.search(r"(\d+)번", stripped)
     if not match:
+        return None
+
+    has_explicit_file_word = any(w in stripped for w in ("파일", "폴더", "경로", "위치", "바탕화면"))
+    non_file_domains = (
+        "일정", "연차", "휴가", "스케줄", "알림", "출근", "퇴근",
+        "기억", "메모", "관심", "종목", "주식", "주가", "뉴스",
+        "날씨", "옵션", "시안", "방안", "방법", "항목", "문제",
+        "질문", "코드", "쿼리", "sql",
+    )
+    if not has_explicit_file_word and any(w in stripped.lower() for w in non_file_domains):
+        return None
+
+    is_delete = any(k in stripped for k in ("삭제", "지워", "지워줘", "없앨까", "휴지통"))
+    is_copy = any(k in stripped for k in ("복사", "복사해줘", "카피"))
+    is_open_folder = any(
+        k in stripped
+        for k in ("폴더 열어", "폴더열어", "폴더 오픈", "경로 열어", "경로열어", "위치 열어", "위치열어")
+    )
+    is_open_file = any(k in stripped for k in ("열어", "오픈", "실행"))
+    is_bare_selection = bool(re.fullmatch(r"\d+번(?:\s*(?:파일|폴더))?[.!?]?", stripped))
+
+    allowed = (
+        is_open_folder
+        or (has_explicit_file_word and (is_delete or is_copy or is_open_file or is_bare_selection))
+        or (allow_implicit_open and len(stripped) <= 24 and (is_bare_selection or is_delete or is_copy or is_open_file))
+    )
+    if not allowed:
         return None
 
     index = int(match.group(1)) - 1
@@ -400,16 +436,13 @@ def resolve_file_selection_command(question):
 
     path = RECENT_FILE_SEARCH_PATHS[index]
 
-    if any(keyword in question for keyword in ["삭제", "지워", "지워줘", "없앨까"]):
+    if is_delete:
         return f"__DELETE_CONFIRM__{path}"
 
-    if any(keyword in question for keyword in ["복사", "복사해줘", "카피"]):
+    if is_copy:
         return f"__COPY_TO_DESKTOP__{path}"
 
-    if any(
-        keyword in question
-        for keyword in ["폴더 열어", "폴더열어", "폴더 오픈", "경로 열어", "경로열어", "위치 열어", "위치열어"]
-    ):
+    if is_open_folder:
         target = path if os.path.isdir(path) else os.path.dirname(path)
         try:
             open_parent_folder(path)

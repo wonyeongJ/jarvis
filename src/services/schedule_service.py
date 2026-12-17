@@ -90,6 +90,80 @@ def list_schedules(include_past: bool = False) -> list[dict]:
     return items
 
 
+def update_schedule(
+    keyword_or_id: str,
+    *,
+    title: str | None = None,
+    due_at: str | None = None,
+    memo: str | None = None,
+) -> tuple[dict | None, str | None]:
+    """ID, 정확 제목, 또는 부분 키워드로 기존 일정의 제목·일시·메모를 수정합니다."""
+    target = (keyword_or_id or "").strip()
+    if not target:
+        return None, "수정할 일정 ID 또는 제목 키워드를 지정해 주세요."
+
+    new_title = title.strip() if isinstance(title, str) and title.strip() else None
+    has_due = isinstance(due_at, str) and bool(due_at.strip())
+    has_memo = memo is not None
+    if new_title is None and not has_due and not has_memo:
+        return None, "변경할 제목, 일시, 또는 메모 중 하나 이상을 지정해 주세요."
+
+    parsed_dt = None
+    if has_due:
+        parsed_dt = _parse_due_datetime(due_at)
+        if parsed_dt is None:
+            return None, f"날짜/시각 형식을 이해하지 못했습니다 ('{due_at}'). 예: '2026-12-11 14:00'"
+
+    target_lower = target.lower()
+    with _SCHEDULE_LOCK:
+        items = _load_schedules_unlocked()
+        matched = next((it for it in items if it.get("id") == target), None)
+        if matched is None:
+            exact_matches = [
+                it for it in items if (it.get("title") or "").strip().lower() == target_lower
+            ]
+            if len(exact_matches) == 1:
+                matched = exact_matches[0]
+            elif len(exact_matches) > 1:
+                summary = ", ".join(
+                    f"{it['id']}({it.get('due_at', '')} {it.get('title', '')})"
+                    for it in exact_matches
+                )
+                return None, f"일치하는 일정이 여러 개입니다. 정확한 ID로 지정해 주세요: {summary}"
+
+        if matched is None:
+            partial_matches = [
+                it
+                for it in items
+                if target_lower in (it.get("title") or "").lower()
+                or target in (it.get("due_at") or "")
+            ]
+            if len(partial_matches) == 1:
+                matched = partial_matches[0]
+            elif len(partial_matches) > 1:
+                summary = ", ".join(
+                    f"{it['id']}({it.get('due_at', '')} {it.get('title', '')})"
+                    for it in partial_matches
+                )
+                return None, f"일치하는 일정이 여러 개입니다. 정확한 ID로 지정해 주세요: {summary}"
+
+        if matched is None:
+            return None, f"'{target}'에 해당하는 일정을 찾지 못했습니다."
+
+        if new_title is not None:
+            matched["title"] = new_title
+        if parsed_dt is not None:
+            matched["due_at"] = parsed_dt.strftime("%Y-%m-%d %H:%M")
+            if parsed_dt > datetime.datetime.now():
+                matched["notified"] = False
+        if has_memo:
+            matched["memo"] = (memo or "").strip()
+
+        items.sort(key=lambda x: x.get("due_at", ""))
+        _save_schedules_unlocked(items)
+        return dict(matched), None
+
+
 def delete_schedule(keyword_or_id: str) -> tuple[dict | None, str | None]:
     """ID 또는 제목 일부 일치로 일정을 삭제합니다."""
     target = (keyword_or_id or "").strip()

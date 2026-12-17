@@ -17,7 +17,7 @@ from services.memory_service import (
     list_memories,
     remember_fact,
 )
-from services.schedule_service import add_schedule, delete_schedule, list_schedules
+from services.schedule_service import add_schedule, delete_schedule, list_schedules, update_schedule
 from services.search_facade import (
     is_everything_available,
     search_documents,
@@ -140,6 +140,23 @@ GEMINI_TOOL_DECLARATIONS = [
         },
     },
     {
+        "name": "update_schedule",
+        "description": "기존에 등록된 일정의 제목·알림 시각·메모를 수정합니다. 먼저 list_schedules로 확인한 일정 ID(sch_...)나 제목 키워드를 전달해 정확한 항목을 갱신하세요.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "schedule_id_or_keyword": {
+                    "type": "STRING",
+                    "description": "수정할 일정 ID(예: sch_20261224_090000_ab12) 또는 정확한 제목/날짜 키워드",
+                },
+                "title": {"type": "STRING", "description": "새 일정 제목 (변경할 때만 입력)"},
+                "due_at": {"type": "STRING", "description": "새 알림 시각 ('YYYY-MM-DD HH:MM' 형식, 변경할 때만 입력)"},
+                "memo": {"type": "STRING", "description": "새 메모 내용 (변경할 때만 입력)"},
+            },
+            "required": ["schedule_id_or_keyword"],
+        },
+    },
+    {
         "name": "delete_schedule",
         "description": "등록된 일정을 제목 키워드나 ID로 삭제합니다.",
         "parameters": {
@@ -163,7 +180,7 @@ GEMINI_TOOL_DECLARATIONS = [
     },
     {
         "name": "remember_fact",
-        "description": "사용자의 선호도, 작업 환경, 호칭, 중요한 사실 등을 장기 기억에 영구 저장합니다. ('기억해줘', '앞으로 ~해줘' 요청 시 사용)",
+        "description": "사용자의 선호도, 출퇴근·근무 시간(예: '내가 8시 출근이야'), 거주지, 작업 환경, 호칭, 중요한 사실 등을 장기 기억에 영구 저장합니다. '기억해줘' 요청은 물론 대화 중 지속적으로 활용할 개인·업무 기준이 자연스럽게 언급되면 호출하세요.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -463,6 +480,25 @@ def execute_agent_tool(
             for it in items
         ]
         return "SCHEDULES:\n" + "\n".join(lines)
+
+    if name == "update_schedule":
+        target = str(args.get("schedule_id_or_keyword", "")).strip()
+        title = args.get("title") if "title" in args else None
+        due_at = args.get("due_at") if "due_at" in args else None
+        memo = args.get("memo") if "memo" in args else None
+        _status(f"📅 '{target}' 일정을 수정하는 중입니다...")
+        updated, err = update_schedule(
+            target,
+            title=str(title) if title is not None else None,
+            due_at=str(due_at) if due_at is not None else None,
+            memo=str(memo) if memo is not None else None,
+        )
+        if err:
+            return f"ERROR: {err}"
+        return (
+            f"SCHEDULE_UPDATED: id={updated['id']}, title={updated['title']}, "
+            f"due_at={updated['due_at']}, memo={updated['memo']}"
+        )
 
     if name == "delete_schedule":
         keyword = str(args.get("keyword", "")).strip()

@@ -22,7 +22,7 @@ from app.agent_tools import (
     execute_agent_tool,
 )
 from app.chat_response_worker import ChatResponseWorker
-from services import memory_service, watchlist_service
+from services import local_file_search_service, memory_service, schedule_service, watchlist_service
 
 
 class AgentWorkerTests(unittest.TestCase):
@@ -33,15 +33,16 @@ class AgentWorkerTests(unittest.TestCase):
 
     def test_tool_schema_parity_and_execution(self):
         self.assertEqual(len(GEMINI_TOOL_DECLARATIONS), len(OLLAMA_TOOL_DECLARATIONS))
-        self.assertEqual(len(GEMINI_TOOL_DECLARATIONS), 21)
+        self.assertEqual(len(GEMINI_TOOL_DECLARATIONS), 22)
         self.assertEqual(execute_agent_tool("read_clipboard", {}, clipboard_text="CLIP_ABC"), "CLIP_ABC")
 
         with tempfile.TemporaryDirectory() as tmp:
             mem_file = Path(tmp) / "memory.json"
             wl_file = Path(tmp) / "watchlist.json"
+            sch_file = Path(tmp) / "schedules.json"
             with patch.object(memory_service, "_get_memory_file", return_value=mem_file), patch.object(
                 watchlist_service, "_get_watchlist_file", return_value=wl_file
-            ):
+            ), patch.object(schedule_service, "_get_schedule_file_path", return_value=sch_file):
                 saved_msg = execute_agent_tool("remember_fact", {"fact": "선호 언어는 Python", "category": "work"})
                 self.assertIn("MEMORY_SAVED", saved_msg)
                 short_err = execute_agent_tool("forget_fact", {"keyword_or_id": "선"})
@@ -55,6 +56,17 @@ class AgentWorkerTests(unittest.TestCase):
                 rm_wl = execute_agent_tool("remove_watchlist", {"stocks": "카카오"})
                 self.assertIn("removed=['카카오']", rm_wl)
                 self.assertEqual(execute_agent_tool("list_watchlist", {}), "WATCHLIST: 삼성중공업")
+
+                add_sch = execute_agent_tool(
+                    "add_schedule", {"title": "연차", "due_at": "2026-12-24 09:00"}
+                )
+                self.assertIn("SCHEDULE_ADDED", add_sch)
+                upd_sch = execute_agent_tool(
+                    "update_schedule",
+                    {"schedule_id_or_keyword": "연차", "due_at": "2026-12-24 08:00"},
+                )
+                self.assertIn("SCHEDULE_UPDATED", upd_sch)
+                self.assertIn("due_at=2026-12-24 08:00", upd_sch)
 
         with patch("app.agent_tools.detect_current_location", return_value=("대전", "ip-api")), patch(
             "app.agent_tools.web_search_with_status", return_value={"content": "[NAVER_WEATHER]\ntemp=6°C"}
@@ -262,6 +274,49 @@ class AgentWorkerTests(unittest.TestCase):
 
         self.assertEqual(outputs, ["최신 확인 결과입니다."])
         self.assertEqual(fake_session.post.call_count, 2)
+
+    def test_numbered_followup_message_is_not_hijacked_by_file_selector(self):
+        local_file_search_service.clear_recent_file_search_paths()
+        local_file_search_service.RECENT_FILE_SEARCH_PATHS.extend(
+            [r"C:\docs\a.txt", r"C:\docs\b.txt"]
+        )
+        try:
+            w = ChatResponseWorker(
+                [
+                    {"role": "assistant", "text": "1. 전직원 소집\n2. 연차 (2026-12-24 09:00)"},
+                    {"role": "user", "text": "2번 연차는 굳이 따지면 8시야\n내가 8시 출근이야"},
+                ],
+                "gemini",
+                "gemini-2.5-flash",
+                "SYS",
+                pc_search_context_active=True,
+            )
+            outputs = []
+            w.finished.connect(outputs.append)
+
+            gemini_resp = MagicMock(status_code=200)
+            gemini_resp.json.return_value = {
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": "연차 일정을 오전 8시로 수정하고 출근 시간도 기억해 두었습니다."}],
+                    }
+                }]
+            }
+            fake_session = MagicMock()
+            fake_session.post.return_value = gemini_resp
+
+            with patch.object(w, "_get_session", return_value=fake_session), patch(
+                "app.chat_response_worker.get_gemini_api_key", return_value="fake-key"
+            ):
+                w.run()
+
+            self.assertEqual(len(outputs), 1)
+            self.assertNotIn("해당 번호에 맞는 파일이 없습니다", outputs[0])
+            self.assertEqual(outputs[0], "연차 일정을 오전 8시로 수정하고 출근 시간도 기억해 두었습니다.")
+            self.assertEqual(fake_session.post.call_count, 1)
+        finally:
+            local_file_search_service.clear_recent_file_search_paths()
 
 
 if __name__ == "__main__":

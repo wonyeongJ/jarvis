@@ -74,7 +74,16 @@ class ChatResponseWorker(QThread):
     pc_failed = pyqtSignal(str)
     file_action = pyqtSignal(str, str)
 
-    def __init__(self, history, provider, model_name, system_prompt, attached_images=None, clipboard_text=""):
+    def __init__(
+        self,
+        history,
+        provider,
+        model_name,
+        system_prompt,
+        attached_images=None,
+        clipboard_text="",
+        pc_search_context_active: bool = False,
+    ):
         """대화 이력과 모델, 첨부 이미지 및 클립보드 문맥을 보관합니다."""
         super().__init__()
         self.history = history
@@ -83,6 +92,7 @@ class ChatResponseWorker(QThread):
         self.system_prompt = system_prompt
         self.attached_images = normalize_attached_images(attached_images)
         self.clipboard_text = clipboard_text or ""
+        self.pc_search_context_active = bool(pc_search_context_active)
         self.regex_mode = False
         self._collected_pc_items = []
         self._cancelled = False
@@ -148,7 +158,10 @@ class ChatResponseWorker(QThread):
         self._fallback_notice = ""
 
         # 번호 후속 파일 명령(열기/삭제/복사)은 모델과 무관하게 즉시 처리
-        file_command_result = resolve_file_selection_command(last_user_message)
+        file_command_result = resolve_file_selection_command(
+            last_user_message,
+            allow_implicit_open=self.pc_search_context_active,
+        )
         if file_command_result:
             if file_command_result.startswith("__DELETE_CONFIRM__"):
                 self.file_action.emit("delete", file_command_result[len("__DELETE_CONFIRM__"):])
