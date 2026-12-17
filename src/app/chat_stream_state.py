@@ -41,10 +41,6 @@ class ChatStreamState:
         self.displayed_text += to_add
         return len(to_add) > 0
 
-    def is_all_displayed(self):
-        """버퍼의 모든 내용이 화면에 표시되었는지 확인합니다."""
-        return len(self.text) <= len(self.displayed_text)
-
     def has_active_bubble(self, sip_module=None):
         """임시 응답 말풍선이 아직 살아 있는지 확인합니다."""
         if self.bubble is None:
@@ -62,8 +58,4 @@ class ChatStreamState:
             return
         content = override_text if override_text is not None else self.displayed_text
         self.bubble.update_text(content)
-
-    def should_scroll_after_chunk(self, chunk_size=30):
-        """일정 토큰 수마다 자동 스크롤할지 결정합니다."""
-        return self.token_count > 0 and self.token_count % chunk_size == 0
 

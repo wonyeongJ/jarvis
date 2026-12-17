@@ -646,10 +646,6 @@ def web_search_with_status(query, max_results=3):
 
     return {"content": None, "provider": None, "errors": collected_errors}
 
-def web_search(query, max_results=3):
-    """web_search_with_status 의 content 만 반환하는 편의 함수입니다."""
-    return web_search_with_status(query, max_results).get("content")
-
 
 def should_use_web_search(text):
     """입력이 최신 정보가 필요한 검색성 질문인지 판단합니다."""

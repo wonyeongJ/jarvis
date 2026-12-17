@@ -68,6 +68,7 @@ hiddenimports = [
     "PIL.Image",
     "core.app_logger",
     "core.json_store",
+    "core.prompts",
     "services.memory_service",
     "services.location_service",
     "services.schedule_service",

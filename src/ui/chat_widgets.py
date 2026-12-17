@@ -286,10 +286,6 @@ class RegexTestPanel(QWidget):
             self.result_label.setText(f"정규식 오류: {error}")
             self.result_label.setStyleSheet(REGEX_RESULT_WARNING_STYLE)
 
-    def set_pattern(self, pattern):
-        """패널의 현재 정규식 패턴을 교체합니다."""
-        self.pattern_input.setText(pattern)
-
 
 class FileSearchResultItemDelegate(QStyledItemDelegate):
     """로컬 파일 검색 결과를 2줄 레이아웃으로 그려주는 delegate 입니다."""

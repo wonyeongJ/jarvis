@@ -8,7 +8,6 @@ from ui.chat_widgets import (
     RegexTestPanel,
 )
 from ui.hud_widgets import (
-    ArcReactorWidget,
     BentoActionCard,
     BlueprintGridWidget,
     HomeDashboardWidget,
@@ -22,7 +21,6 @@ from ui.markdown_renderer import (
 )
 
 __all__ = [
-    "ArcReactorWidget",
     "AutoExpandingTextEdit",
     "AutoTextBrowser",
     "BentoActionCard",

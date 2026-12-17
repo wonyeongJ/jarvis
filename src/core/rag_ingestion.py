@@ -6,7 +6,6 @@ PDF, DOCX, PPTX 텍스트를 정리하고,
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 
@@ -190,12 +189,6 @@ def iter_document_paths(doc_dir: Path):
     for path in sorted(doc_dir.iterdir()):
         if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
             yield path
-
-
-def build_file_signature(path: Path):
-    """파일 변경 감지를 위한 간단한 시그니처를 생성합니다."""
-    stat = path.stat()
-    return (int(stat.st_mtime), stat.st_size)
 
 
 def create_embedding_model(cache_dir: str):

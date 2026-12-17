@@ -1,4 +1,4 @@
-"""Hologram Blueprint HUD, Arc Reactor visualizer, and Home Dashboard widgets."""
+"""Hologram Blueprint HUD, Jarvis Core Visualizer, and Home Dashboard widgets."""
 
 from __future__ import annotations
 
@@ -9,90 +9,6 @@ from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QPolygonF, QRadialGradien
 from PyQt5.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ui.styles import BENTO_CARD_STYLE, BRIEFING_BUTTON_STYLE, RAG_REINDEX_BUTTON_STYLE
-
-
-class ArcReactorWidget(QWidget):
-    """스타크 아크 리액터 HUD 코어를 QPainter로 그리는 커스텀 위젯입니다."""
-
-    def __init__(self, size: int = 76, animate: bool = True, parent=None):
-        """코어 크기와 회전 애니메이션 여부를 초기화합니다."""
-        super().__init__(parent)
-        self._size = size
-        self._animate = animate
-        self._angle = 0.0
-        self.setFixedSize(size, size)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-
-        self._timer = QTimer(self)
-        self._timer.setInterval(60)
-        self._timer.timeout.connect(self._advance_angle)
-
-    def _advance_angle(self):
-        self._angle = (self._angle + 1.2) % 360.0
-        self.update()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if self._animate and not self._timer.isActive():
-            self._timer.start()
-
-    def hideEvent(self, event):
-        self._timer.stop()
-        super().hideEvent(event)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-
-        cx = self.width() / 2.0
-        cy = self.height() / 2.0
-        radius = min(cx, cy) - 3.0
-        if radius <= 4.0:
-            return
-
-        cyan = QColor("#38BDF8")
-        amber = QColor("#F59E0B")
-        glow = QColor("#E0F2FE")
-
-        painter.save()
-        painter.translate(cx, cy)
-        painter.rotate(self._angle)
-        outer_pen = QPen(cyan, max(1.4, radius * 0.06))
-        outer_pen.setDashPattern([4, 3])
-        painter.setPen(outer_pen)
-        painter.drawEllipse(QRectF(-radius, -radius, radius * 2, radius * 2))
-        painter.restore()
-
-        r_mid = radius * 0.74
-        painter.save()
-        painter.translate(cx, cy)
-        painter.rotate(-self._angle * 0.7)
-        mid_pen = QPen(amber, max(1.2, radius * 0.05))
-        mid_pen.setDashPattern([6, 4])
-        painter.setPen(mid_pen)
-        painter.drawEllipse(QRectF(-r_mid, -r_mid, r_mid * 2, r_mid * 2))
-        painter.restore()
-
-        r_in = radius * 0.50
-        painter.setPen(QPen(cyan, max(1.5, radius * 0.065)))
-        painter.drawEllipse(QRectF(cx - r_in, cy - r_in, r_in * 2, r_in * 2))
-
-        r_tri = radius * 0.36
-        triangle = QPolygonF([
-            QPointF(cx, cy - r_tri),
-            QPointF(cx + r_tri * 0.866, cy + r_tri * 0.5),
-            QPointF(cx - r_tri * 0.866, cy + r_tri * 0.5),
-        ])
-        painter.setPen(QPen(cyan, max(1.2, radius * 0.05)))
-        painter.drawPolygon(triangle)
-
-        r_dot = max(2.2, radius * 0.13)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(cyan)
-        painter.drawEllipse(QRectF(cx - r_dot, cy - r_dot, r_dot * 2, r_dot * 2))
-        r_core = r_dot * 0.5
-        painter.setBrush(glow)
-        painter.drawEllipse(QRectF(cx - r_core, cy - r_core, r_core * 2, r_core * 2))
 
 
 class JarvisCoreVisualizer(QFrame):
