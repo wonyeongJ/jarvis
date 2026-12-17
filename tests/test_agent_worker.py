@@ -61,6 +61,12 @@ class AgentWorkerTests(unittest.TestCase):
                     "add_schedule", {"title": "연차", "due_at": "2026-12-24 09:00"}
                 )
                 self.assertIn("SCHEDULE_ADDED", add_sch)
+                dup_sch = execute_agent_tool(
+                    "add_schedule", {"title": "연차", "due_at": "2026-12-24 09:00"}
+                )
+                self.assertIn("SCHEDULE_ALREADY_EXISTS", dup_sch)
+                worker = ChatResponseWorker([{"role": "user", "text": "일정"}], "gemini", "gemini-3.5-flash-lite", "SYS")
+                self.assertIn("[현재 등록된 예정 일정 (자동 Windows 푸시 대기 중)]", worker._effective_system_prompt())
                 upd_sch = execute_agent_tool(
                     "update_schedule",
                     {"schedule_id_or_keyword": "연차", "due_at": "2026-12-24 08:00"},

@@ -127,6 +127,49 @@ class ScheduleServiceTests(unittest.TestCase):
                 self.assertIn(item1["id"], ambig_err)
                 self.assertIn(item2["id"], ambig_err)
 
+    def test_schedule_duplicate_prevention_and_prompt_formatting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sch_file = Path(tmp) / "schedules.json"
+            with patch.object(schedule_service, "_get_schedule_file_path", return_value=sch_file):
+                empty_prompt = schedule_service.format_schedules_for_prompt()
+                self.assertIn("[현재 등록된 예정 일정 (자동 Windows 푸시 대기 중)]", empty_prompt)
+                self.assertIn("현재 등록된 예정 일정이 없습니다.", empty_prompt)
+
+                item1, c1, err1 = schedule_service.add_schedule_with_status("연차", "2026-12-24 09:00", "연차")
+                self.assertIsNone(err1)
+                self.assertTrue(c1)
+
+                # Exact duplicate must not create a second entry
+                dup1, c_dup1, err_dup1 = schedule_service.add_schedule_with_status("연차", "2026-12-24 09:00")
+                self.assertIsNone(err_dup1)
+                self.assertFalse(c_dup1)
+                self.assertEqual(dup1["id"], item1["id"])
+
+                # Phrasing variant duplicate ("및" vs parentheses) at the same timestamp must be blocked
+                item2, c2, err2 = schedule_service.add_schedule_with_status(
+                    "연차 및 쉐보레서비스센터 예약", "2026-12-28 09:00", "9시 예약"
+                )
+                self.assertIsNone(err2)
+                self.assertTrue(c2)
+                dup2, c_dup2, err_dup2 = schedule_service.add_schedule_with_status(
+                    "연차 (쉐보레서비스센터 예약)", "2026-12-28 09:00"
+                )
+                self.assertIsNone(err_dup2)
+                self.assertFalse(c_dup2)
+                self.assertEqual(dup2["id"], item2["id"])
+
+                # Different title at the same timestamp must still be allowed
+                item3, c3, err3 = schedule_service.add_schedule_with_status("팀 회의", "2026-12-28 09:00")
+                self.assertIsNone(err3)
+                self.assertTrue(c3)
+                self.assertEqual(len(schedule_service.list_schedules()), 3)
+
+                prompt = schedule_service.format_schedules_for_prompt()
+                self.assertIn(item1["id"], prompt)
+                self.assertIn(item2["id"], prompt)
+                self.assertIn(item3["id"], prompt)
+                self.assertIn("자동으로 Windows 푸시 알림이 발송됩니다", prompt)
+
 
 class FileActionAndVoiceTests(unittest.TestCase):
     def test_save_text_to_user_file_and_app_allowlist(self):

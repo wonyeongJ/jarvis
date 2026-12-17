@@ -17,7 +17,7 @@ from services.memory_service import (
     list_memories,
     remember_fact,
 )
-from services.schedule_service import add_schedule, delete_schedule, list_schedules, update_schedule
+from services.schedule_service import add_schedule_with_status, delete_schedule, list_schedules, update_schedule
 from services.search_facade import (
     is_everything_available,
     search_documents,
@@ -118,7 +118,7 @@ GEMINI_TOOL_DECLARATIONS = [
     },
     {
         "name": "add_schedule",
-        "description": "사용자의 일정·할 일·리마인더를 등록해 지정된 시각에 Windows 푸시 알림을 보냅니다. '[현재 시각]'을 기준으로 정확한 'YYYY-MM-DD HH:MM' 형식으로 변환해 전달하세요.",
+        "description": "사용자가 명시적으로 새 일정 등록·알림 예약을 요청했을 때만 호출해 지정 시각에 Windows 푸시 알림을 예약합니다. '~할 수 있나?' 같은 기능 가능 여부 질문에는 호출하지 말고, '[현재 시각]' 기준으로 정확한 'YYYY-MM-DD HH:MM' 형식을 계산해 전달하세요.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -462,9 +462,15 @@ def execute_agent_tool(
         due_at = str(args.get("due_at", "")).strip()
         memo = str(args.get("memo", "")).strip()
         _status(f"📅 '{title}' 일정을 등록하는 중입니다...")
-        item, err = add_schedule(title, due_at, memo)
+        item, created, err = add_schedule_with_status(title, due_at, memo)
         if err:
             return f"ERROR: {err}"
+        if not created:
+            return (
+                f"SCHEDULE_ALREADY_EXISTS: 이미 동일한 일정이 등록되어 있습니다 "
+                f"(id={item['id']}, title={item['title']}, due_at={item['due_at']}, memo={item['memo']}). "
+                f"중복 등록하지 않았습니다."
+            )
         return f"SCHEDULE_ADDED: id={item['id']}, title={item['title']}, due_at={item['due_at']}, memo={item['memo']}"
 
     if name == "list_schedules":

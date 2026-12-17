@@ -33,7 +33,7 @@ from app.ollama_agent import (
 from core.request_routing import classify_user_request, summarize_project_folder
 from core.settings import get_gemini_api_key
 from services.memory_service import format_memories_for_prompt
-from services.schedule_service import list_schedules
+from services.schedule_service import format_schedules_for_prompt, list_schedules
 from services.watchlist_service import format_watchlist_for_prompt
 from services.search_facade import (
     is_everything_available,
@@ -105,7 +105,7 @@ class ChatResponseWorker(QThread):
         return self._http
 
     def _effective_system_prompt(self) -> str:
-        """Return system prompt enriched with persistent memories and stock watchlist."""
+        """Return system prompt enriched with persistent memories, watchlist, and live schedules."""
         sections = [self.system_prompt]
         mem_block = format_memories_for_prompt()
         if mem_block:
@@ -113,6 +113,9 @@ class ChatResponseWorker(QThread):
         watchlist_block = format_watchlist_for_prompt()
         if watchlist_block:
             sections.append(watchlist_block)
+        schedule_block = format_schedules_for_prompt()
+        if schedule_block:
+            sections.append(schedule_block)
         return "\n\n".join(sections)
 
     def _supports_ollama_tools(self) -> bool:

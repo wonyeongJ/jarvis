@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -48,15 +49,39 @@ def _parse_due_datetime(raw: str) -> datetime.datetime | None:
     return None
 
 
-def add_schedule(title: str, due_at: str, memo: str = "") -> tuple[dict | None, str | None]:
-    """새 일정을 등록합니다."""
+def _normalize_schedule_tokens(title: str) -> set[str]:
+    """일정 제목의 중복 비교를 위해 공백/문장부호/접속사를 제거한 토큰 집합을 반환합니다."""
+    tokens = re.findall(r"[가-힣a-zA-Z0-9]+", (title or "").lower())
+    return {tok for tok in tokens if tok not in {"및", "과", "와", "의"}}
+
+
+def _is_duplicate_schedule(existing: dict, clean_title: str, normalized_due: str) -> bool:
+    """동일 일시에 이미 미알림 상태의 동일·유사 일정이 존재하는지 확인합니다."""
+    if existing.get("notified", False):
+        return False
+    if existing.get("due_at") != normalized_due:
+        return False
+
+    existing_title = (existing.get("title") or "").strip().lower()
+    if existing_title == clean_title.strip().lower():
+        return True
+
+    existing_tokens = _normalize_schedule_tokens(existing_title)
+    new_tokens = _normalize_schedule_tokens(clean_title)
+    return bool(existing_tokens and new_tokens and existing_tokens == new_tokens)
+
+
+def add_schedule_with_status(
+    title: str, due_at: str, memo: str = ""
+) -> tuple[dict | None, bool, str | None]:
+    """새 일정을 등록하되 동일 일시·제목의 중복 일정은 새로 추가하지 않고 (기존일정, False, None)을 반환합니다."""
     clean_title = (title or "").strip()
     if not clean_title:
-        return None, "일정 제목을 입력해 주세요."
+        return None, False, "일정 제목을 입력해 주세요."
 
     parsed_dt = _parse_due_datetime(due_at)
     if parsed_dt is None:
-        return None, f"날짜/시각 형식을 이해하지 못했습니다 ('{due_at}'). 예: '2026-12-11 14:00'"
+        return None, False, f"날짜/시각 형식을 이해하지 못했습니다 ('{due_at}'). 예: '2026-12-11 14:00'"
 
     normalized_due = parsed_dt.strftime("%Y-%m-%d %H:%M")
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -71,11 +96,24 @@ def add_schedule(title: str, due_at: str, memo: str = "") -> tuple[dict | None, 
 
     with _SCHEDULE_LOCK:
         items = _load_schedules_unlocked()
+        duplicate = next(
+            (it for it in items if _is_duplicate_schedule(it, clean_title, normalized_due)),
+            None,
+        )
+        if duplicate is not None:
+            return dict(duplicate), False, None
+
         items.append(item)
         items.sort(key=lambda x: x.get("due_at", ""))
         _save_schedules_unlocked(items)
 
-    return item, None
+    return item, True, None
+
+
+def add_schedule(title: str, due_at: str, memo: str = "") -> tuple[dict | None, str | None]:
+    """새 일정을 등록합니다 (중복 일정이면 기존 항목 반환)."""
+    item, _created, err = add_schedule_with_status(title, due_at, memo)
+    return item, err
 
 
 def list_schedules(include_past: bool = False) -> list[dict]:
@@ -209,3 +247,19 @@ def pop_due_schedules(now: datetime.datetime | None = None) -> list[dict]:
             _save_schedules_unlocked(items)
 
     return due_items
+
+
+def format_schedules_for_prompt(limit: int = 15) -> str:
+    """시스템 프롬프트에 주입할 현재 등록 예정 일정 요약을 반환합니다."""
+    header = "[현재 등록된 예정 일정 (자동 Windows 푸시 대기 중)]"
+    items = list_schedules(include_past=False)
+    if not items:
+        return f"{header}\n- 현재 등록된 예정 일정이 없습니다."
+
+    lines = [
+        f"- id={it['id']} | {it['due_at']} | {it['title']}"
+        + (f" | 메모: {it['memo']}" if it.get("memo") else "")
+        for it in items[:limit]
+    ]
+    lines.append("(위 일정들은 이미 시스템에 저장되어 있으며 지정 시각에 자동으로 Windows 푸시 알림이 발송됩니다.)")
+    return header + "\n" + "\n".join(lines)
