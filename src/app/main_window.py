@@ -10,25 +10,15 @@ import sys
 import threading
 
 from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPixmap
+from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtWidgets import (
     QApplication,
-    QComboBox,
-    QFrame,
-    QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QStackedWidget,
     QToolTip,
-    QVBoxLayout,
-    QWidget,
 )
 
 try:
@@ -42,7 +32,7 @@ from app.chat_session import ChatSession
 from app.chat_stream_state import ChatStreamState
 from app.tray_hotkey_controller import TrayHotkeyController
 from app.voice_controller import VoiceController
-from core.paths import resource_path, writable_path
+from core.paths import writable_path
 from core.prompts import MORNING_BRIEFING_PROMPT, SYSTEM_PROMPT
 from core.request_routing import classify_user_request, looks_like_error_report
 from core.settings import (
@@ -61,39 +51,13 @@ from services.search_facade import (
     reload_rag_backend,
     warm_up_rag_backend,
 )
+from ui.chat_widgets import ChatMessageBubble, FileSearchResultsBubble, RegexTestPanel
+from ui.main_window_builder import build_main_window_ui
 from ui.styles import (
     APP_TOOLTIP_STYLE,
-    CHAT_LIST_STYLE,
-    CHAT_PANEL_STYLE,
-    CHAT_SCROLL_AREA_STYLE,
-    CHAT_SEARCH_INPUT_STYLE,
-    DANGER_OUTLINE_BUTTON_STYLE,
-    HEADER_STYLE,
-    HOME_BUTTON_STYLE,
-    HORIZONTAL_SEPARATOR_STYLE,
-    ICON_TOOL_BUTTON_STYLE,
-    INPUT_PANEL_STYLE,
-    MESSAGE_CONTAINER_STYLE,
     MODE_BADGE_STYLE,
-    MODEL_SELECTOR_STYLE,
-    PRIMARY_BUTTON_STYLE,
-    SECTION_LABEL_STYLE,
-    SIDEBAR_PANEL_STYLE,
     STATUS_BADGE_IDLE_STYLE,
     STATUS_BADGE_READY_STYLE,
-    STOP_BUTTON_STYLE,
-    TITLE_LABEL_STYLE,
-    TRANSPARENT_BACKGROUND_STYLE,
-    VERTICAL_DIVIDER_STYLE,
-)
-from ui.widgets import (
-    AutoExpandingTextEdit,
-    BlueprintGridWidget,
-    ChatMessageBubble,
-    FileSearchResultsBubble,
-    HomeDashboardWidget,
-    JarvisCoreVisualizer,
-    RegexTestPanel,
 )
 
 os.environ["QT_LOGGING_RULES"] = "*.warning=false;*.critical=false"
@@ -325,163 +289,7 @@ class JarvisMainWindow(QMainWindow):
 
     def _build_ui(self):
         """Build the main two-column layout."""
-        root_widget = QWidget()
-        self.setCentralWidget(root_widget)
-
-        root_layout = QHBoxLayout(root_widget)
-        root_layout.setSpacing(0)
-        root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.addWidget(self._build_sidebar_panel())
-
-        divider = QFrame()
-        divider.setFrameShape(QFrame.VLine)
-        divider.setStyleSheet(VERTICAL_DIVIDER_STYLE)
-        root_layout.addWidget(divider)
-        root_layout.addWidget(self._build_chat_panel())
-
-    def _build_sidebar_panel(self):
-        sidebar_widget = QWidget()
-        sidebar_widget.setFixedWidth(240)
-        sidebar_widget.setStyleSheet(SIDEBAR_PANEL_STYLE)
-
-        sidebar_layout = QVBoxLayout(sidebar_widget)
-        sidebar_layout.setContentsMargins(10, 16, 10, 12)
-        sidebar_layout.setSpacing(4)
-        sidebar_layout.addWidget(self._build_sidebar_title())
-
-        new_chat_button = QPushButton("+ 새 채팅")
-        new_chat_button.setCursor(Qt.PointingHandCursor)
-        new_chat_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
-        new_chat_button.clicked.connect(self.start_new_chat)
-        sidebar_layout.addWidget(new_chat_button)
-
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setStyleSheet(HORIZONTAL_SEPARATOR_STYLE)
-        sidebar_layout.addWidget(separator)
-
-        list_label = QLabel("채팅 목록")
-        list_label.setStyleSheet(SECTION_LABEL_STYLE)
-        sidebar_layout.addWidget(list_label)
-
-        self.chat_search_input = QLineEdit()
-        self.chat_search_input.setPlaceholderText("🔍 대화 검색...")
-        self.chat_search_input.setClearButtonEnabled(True)
-        self.chat_search_input.setStyleSheet(CHAT_SEARCH_INPUT_STYLE)
-        self.chat_search_input.textChanged.connect(self._filter_chat_list)
-        sidebar_layout.addWidget(self.chat_search_input)
-
-        self.chat_list = QListWidget()
-        self.chat_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.chat_list.setMouseTracking(True)
-        self.chat_list.setTextElideMode(Qt.ElideRight)
-        self.chat_list.setWordWrap(False)
-        self.chat_list.setUniformItemSizes(True)
-        self.chat_list.setStyleSheet(CHAT_LIST_STYLE)
-        self.chat_list.itemClicked.connect(self.load_selected_chat)
-        self.chat_list.mouseMoveEvent = self._show_chat_list_tooltip
-        sidebar_layout.addWidget(self.chat_list, 1)
-
-        self.core_visualizer = JarvisCoreVisualizer()
-        sidebar_layout.addWidget(self.core_visualizer, 0)
-
-        delete_chat_button = QPushButton("선택 채팅 삭제")
-        delete_chat_button.setCursor(Qt.PointingHandCursor)
-        delete_chat_button.setStyleSheet(DANGER_OUTLINE_BUTTON_STYLE)
-        delete_chat_button.clicked.connect(self.delete_selected_chat)
-        sidebar_layout.addWidget(delete_chat_button)
-        return sidebar_widget
-
-    def _build_sidebar_title(self):
-        card = QFrame()
-        card.setStyleSheet(
-            "QFrame { background: #0A182E; border: 1px solid #1E4976; border-radius: 10px; }"
-        )
-        card_layout = QHBoxLayout(card)
-        card_layout.setContentsMargins(10, 8, 10, 8)
-        card_layout.setSpacing(8)
-
-        icon_path = resource_path("images/pngegg.png")
-        if not os.path.exists(icon_path):
-            icon_path = resource_path("images/jarvis_icon.jpg")
-        if os.path.exists(icon_path):
-            icon_label = QLabel()
-            pixmap = QPixmap(icon_path).scaled(26, 26, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            icon_label.setPixmap(pixmap)
-            icon_label.setStyleSheet("background: transparent; border: none;")
-            card_layout.addWidget(icon_label)
-
-        text_col = QVBoxLayout()
-        text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(1)
-        title_label = QLabel("J.A.R.V.I.S")
-        title_label.setStyleSheet(
-            "color: #38BDF8; font-family: Consolas, 'Segoe UI'; font-size: 13px; font-weight: bold; background: transparent; border: none;"
-        )
-        sub_label = QLabel("● ONLINE")
-        sub_label.setStyleSheet(
-            "color: #34D399; font-family: Consolas, 'Segoe UI'; font-size: 9px; font-weight: bold; background: transparent; border: none;"
-        )
-        text_col.addWidget(title_label)
-        text_col.addWidget(sub_label)
-        card_layout.addLayout(text_col)
-        card_layout.addStretch()
-
-        wrapper = QWidget()
-        wrapper.setStyleSheet(TRANSPARENT_BACKGROUND_STYLE)
-        wrapper_layout = QVBoxLayout(wrapper)
-        wrapper_layout.setContentsMargins(0, 0, 0, 8)
-        wrapper_layout.addWidget(card)
-        return wrapper
-
-    def _build_chat_panel(self):
-        chat_panel = QWidget()
-        chat_panel.setStyleSheet(CHAT_PANEL_STYLE)
-
-        chat_panel_layout = QVBoxLayout(chat_panel)
-        chat_panel_layout.setContentsMargins(0, 0, 0, 0)
-        chat_panel_layout.setSpacing(0)
-        chat_panel_layout.addWidget(self._build_chat_header())
-
-        self.content_stack = QStackedWidget()
-        self.home_dashboard = HomeDashboardWidget()
-        self.home_dashboard.card_selected.connect(self._apply_dashboard_template)
-        self.home_dashboard.reindex_requested.connect(self._start_rag_reindex)
-        self.home_dashboard.briefing_requested.connect(self._run_morning_briefing)
-        self.content_stack.addWidget(self.home_dashboard)
-        self.content_stack.addWidget(self._build_message_scroll_area())
-
-        chat_panel_layout.addWidget(self.content_stack, 1)
-        chat_panel_layout.addWidget(self._build_input_panel(), 0)
-        return chat_panel
-
-    def _build_chat_header(self):
-        header = QWidget()
-        header.setFixedHeight(52)
-        header.setStyleSheet(HEADER_STYLE)
-
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(20, 0, 20, 0)
-
-        self.chat_title_label = QLabel(DEFAULT_CHAT_TITLE)
-        self.chat_title_label.setWordWrap(False)
-        self.chat_title_label.setMaximumWidth(500)
-        self.chat_title_label.setStyleSheet(TITLE_LABEL_STYLE)
-        header_layout.addWidget(self.chat_title_label)
-        header_layout.addStretch()
-
-        self.everything_badge = QPushButton("⏳ PC 검색 준비 중")
-        self.everything_badge.setStyleSheet(STATUS_BADGE_IDLE_STYLE)
-        self.everything_badge.setFlat(True)
-        self.everything_badge.clicked.connect(self._retry_everything_setup)
-        header_layout.addWidget(self.everything_badge)
-
-        self.model_selector = QComboBox()
-        self.model_selector.setStyleSheet(MODEL_SELECTOR_STYLE)
-        self._populate_model_selector()
-        self.model_selector.currentIndexChanged.connect(self.handle_model_changed)
-        header_layout.addWidget(self.model_selector)
-        return header
+        build_main_window_ui(self)
 
     def _populate_model_selector(self):
         """로컬 Ollama 설치 모델과 Gemini API 모델을 드롭다운에 등록합니다."""
@@ -543,90 +351,6 @@ class JarvisMainWindow(QMainWindow):
             self.model_selector.blockSignals(True)
             self.model_selector.setCurrentIndex(0)
             self.model_selector.blockSignals(False)
-
-    def _build_message_scroll_area(self):
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet(CHAT_SCROLL_AREA_STYLE)
-
-        self.message_container = BlueprintGridWidget()
-        self.message_container.setStyleSheet(MESSAGE_CONTAINER_STYLE)
-        self.chat_layout = QVBoxLayout(self.message_container)
-        self.chat_layout.setContentsMargins(16, 16, 16, 16)
-        self.chat_layout.setSpacing(8)
-        self.chat_layout.addStretch()
-        self.scroll.setWidget(self.message_container)
-        return self.scroll
-
-    def _build_input_panel(self):
-        self.input_area = QWidget()
-        self.input_area.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.input_area.setStyleSheet(INPUT_PANEL_STYLE)
-
-        outer_input_layout = QVBoxLayout(self.input_area)
-        outer_input_layout.setContentsMargins(16, 10, 16, 12)
-        outer_input_layout.setSpacing(6)
-
-        self.attachment_bar = QWidget()
-        self.attachment_bar_layout = QHBoxLayout(self.attachment_bar)
-        self.attachment_bar_layout.setContentsMargins(0, 0, 0, 0)
-        self.attachment_bar_layout.setSpacing(8)
-        self.attachment_bar.hide()
-        outer_input_layout.addWidget(self.attachment_bar)
-
-        self.attachment_controller = AttachmentController(
-            self,
-            bar_widget=self.attachment_bar,
-            bar_layout=self.attachment_bar_layout,
-        )
-
-        input_layout = QHBoxLayout()
-        input_layout.setContentsMargins(0, 0, 0, 0)
-        input_layout.setSpacing(8)
-
-        self.image_button = QPushButton("🖼️")
-        self.image_button.setCursor(Qt.PointingHandCursor)
-        self.image_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
-        self.image_button.setToolTip("이미지 첨부 (또는 Ctrl+V 스크린샷 붙여넣기)")
-        self.image_button.clicked.connect(self.attachment_controller.pick_files)
-        input_layout.addWidget(self.image_button, 0)
-
-        self.mic_button = QPushButton("🎤")
-        self.mic_button.setCursor(Qt.PointingHandCursor)
-        self.mic_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
-        self.mic_button.setToolTip("음성 입력 시작 / 중지 (Gemini STT)")
-        self.mic_button.clicked.connect(lambda: self.voice_controller.toggle_recording())
-        input_layout.addWidget(self.mic_button, 0)
-
-        self.tts_button = QPushButton("🔇")
-        self.tts_button.setCursor(Qt.PointingHandCursor)
-        self.tts_button.setStyleSheet(ICON_TOOL_BUTTON_STYLE)
-        self.tts_button.setToolTip("Jarvis 음성 답변 읽기 (TTS) 켜기/끄기")
-        self.tts_button.clicked.connect(lambda: self.voice_controller.toggle_tts_mode())
-        input_layout.addWidget(self.tts_button, 0)
-
-        self.input = AutoExpandingTextEdit()
-        self.input.submit.connect(self.handle_send_message)
-        self.input.image_pasted.connect(self._add_pending_image)
-        input_layout.addWidget(self.input, 1)
-
-        self.stop_button = QPushButton("⏹ 중지")
-        self.stop_button.setCursor(Qt.PointingHandCursor)
-        self.stop_button.setStyleSheet(STOP_BUTTON_STYLE)
-        self.stop_button.setToolTip("현재 응답 생성을 중지합니다.")
-        self.stop_button.clicked.connect(self._stop_current_response)
-        self.stop_button.hide()
-        input_layout.addWidget(self.stop_button, 0)
-
-        self.home_button = QPushButton("📊 대시보드")
-        self.home_button.setCursor(Qt.PointingHandCursor)
-        self.home_button.setStyleSheet(HOME_BUTTON_STYLE)
-        self.home_button.setToolTip("대시보드로 돌아갑니다.")
-        self.home_button.clicked.connect(self.start_new_chat)
-        input_layout.addWidget(self.home_button, 0)
-
-        outer_input_layout.addLayout(input_layout)
-        return self.input_area
 
     def _add_pending_image(self, raw_bytes: bytes, mime_type: str = "image/png"):
         self.attachment_controller.add_image(raw_bytes, mime_type)
