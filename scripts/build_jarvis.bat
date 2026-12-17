@@ -7,13 +7,16 @@ set "SPEC_PATH=%PROJECT_ROOT%\packaging\jarvis.spec"
 set "DIST_DIR=%PROJECT_ROOT%\dist"
 set "DIST_APP_DIR=%DIST_DIR%\jarvis"
 set "BUILD_DIR=%PROJECT_ROOT%\build"
+set "DATA_BACKUP_DIR=%BUILD_DIR%\runtime_data_backup"
 set "ZIP_PATH=%PROJECT_ROOT%\jarvis_package.zip"
 set "EXE_PATH=%DIST_APP_DIR%\jarvis.exe"
+set "MAKE_ZIP=0"
+if /i "%~1"=="--zip" set "MAKE_ZIP=1"
 
 pushd "%PROJECT_ROOT%"
 
 echo ===============================
-echo   Jarvis Full Build Start
+echo   Jarvis Fast Build Start
 echo ===============================
 
 echo.
@@ -28,66 +31,78 @@ taskkill /f /im Everything.exe >nul 2>nul
 timeout /t 2 /nobreak >nul
 
 echo.
-echo [2/6] Clean output folders...
+echo [2/6] Preserve runtime user data ^& clean dist...
+if exist "%DATA_BACKUP_DIR%" rmdir /s /q "%DATA_BACKUP_DIR%"
+if exist "%DIST_APP_DIR%\data" (
+    for %%D in (chats schedules memory watchlist logs everything backups) do (
+        if exist "%DIST_APP_DIR%\data\%%D" (
+            xcopy "%DIST_APP_DIR%\data\%%D" "%DATA_BACKUP_DIR%\%%D\" /E /I /Y /Q >nul
+        )
+    )
+)
 if exist "%DIST_DIR%" rmdir /s /q "%DIST_DIR%"
 if exist "%DIST_DIR%" goto :fail_dist_locked
-if exist "%ZIP_PATH%" del /q "%ZIP_PATH%"
-if exist "%ZIP_PATH%" goto :fail_zip_locked
+if "%MAKE_ZIP%"=="1" (
+    if exist "%ZIP_PATH%" del /q "%ZIP_PATH%"
+    if exist "%ZIP_PATH%" goto :fail_zip_locked
+)
 
 echo.
 echo [3/6] Check build dependencies...
-python -c "import PyInstaller" >nul 2>nul
+python -c "import PyInstaller, primp, yfinance" >nul 2>nul
 if errorlevel 1 (
-    echo PyInstaller not found. Installing...
-    pip install pyinstaller
-    if errorlevel 1 goto :fail_pyinstaller
+    python -c "import PyInstaller" >nul 2>nul || (
+        echo PyInstaller not found. Installing...
+        pip install pyinstaller || goto :fail_pyinstaller
+    )
+    python -c "import primp" >nul 2>nul || (
+        echo primp not found. Installing...
+        pip install primp || goto :fail_primp
+    )
+    python -c "import yfinance" >nul 2>nul || (
+        echo yfinance not found. Installing...
+        pip install yfinance || goto :fail_yfinance
+    )
 ) else (
-    echo PyInstaller already installed.
-)
-
-python -c "import primp" >nul 2>nul
-if errorlevel 1 (
-    echo primp not found. Installing...
-    pip install primp
-    if errorlevel 1 goto :fail_primp
-) else (
-    echo primp already installed.
-)
-
-python -c "import yfinance" >nul 2>nul
-if errorlevel 1 (
-    echo yfinance not found. Installing...
-    pip install yfinance
-    if errorlevel 1 goto :fail_yfinance
-) else (
-    echo yfinance already installed.
+    echo All build dependencies already installed.
 )
 
 echo.
 echo [4/6] Build EXE...
-echo This step can take several minutes.
 pyinstaller "%SPEC_PATH%" --noconfirm --distpath "%DIST_DIR%" --workpath "%BUILD_DIR%"
 if errorlevel 1 goto :fail_build
 if not exist "%EXE_PATH%" goto :fail_missing_exe
 
 echo.
-echo [5/6] Ensure runtime folders...
-if not exist "%DIST_APP_DIR%\data\chats" mkdir "%DIST_APP_DIR%\data\chats"
-if not exist "%DIST_APP_DIR%\data\backups" mkdir "%DIST_APP_DIR%\data\backups"
-if not exist "%DIST_APP_DIR%\data\hf_cache" mkdir "%DIST_APP_DIR%\data\hf_cache"
+echo [5/6] Restore user data ^& ensure runtime folders...
+for %%D in (chats schedules memory watchlist logs everything backups hf_cache) do (
+    if not exist "%DIST_APP_DIR%\data\%%D" mkdir "%DIST_APP_DIR%\data\%%D"
+)
+if exist "%DATA_BACKUP_DIR%" (
+    for %%D in (chats schedules memory watchlist logs everything backups) do (
+        if exist "%DATA_BACKUP_DIR%\%%D" (
+            xcopy "%DATA_BACKUP_DIR%\%%D" "%DIST_APP_DIR%\data\%%D\" /E /I /Y /Q >nul
+        )
+    )
+    rmdir /s /q "%DATA_BACKUP_DIR%"
+)
 if exist "%PROJECT_ROOT%\.env" copy /Y "%PROJECT_ROOT%\.env" "%DIST_APP_DIR%\.env" >nul
 
 echo.
-echo [6/6] Create ZIP...
-tar -a -c -f "%ZIP_PATH%" -C "%DIST_DIR%" jarvis
-if errorlevel 1 goto :fail_zip
-if not exist "%ZIP_PATH%" goto :fail_zip
+echo [6/6] Package ZIP (optional)...
+if "%MAKE_ZIP%"=="1" (
+    tar -a -c -f "%ZIP_PATH%" -C "%DIST_DIR%" jarvis
+    if errorlevel 1 goto :fail_zip
+    if not exist "%ZIP_PATH%" goto :fail_zip
+) else (
+    echo ZIP creation skipped (run "scripts\build_jarvis.bat --zip" when packaging for distribution^).
+)
 
 echo.
 echo ===============================
 echo   BUILD COMPLETE
 echo   EXE: %EXE_PATH%
-echo   ZIP: %ZIP_PATH%
+if "%MAKE_ZIP%"=="1" echo   ZIP: %ZIP_PATH%
 echo ===============================
 popd
 exit /b 0

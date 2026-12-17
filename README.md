@@ -186,16 +186,21 @@ Root/
 
 ### 실행 파일(.exe) 빌드
 
-현재 작동이 확인된 소스코드와 최신 데이터를 모아 단일 실행 파일로 압축합니다.
+현재 작동이 확인된 소스코드와 최신 데이터를 모아 실행 파일을 생성합니다.
 
 ```powershell
+# 빠른 로컬 재빌드 (ZIP 생략, 기존 dist\jarvis\data 일정·채팅·기억 자동 보존)
 scripts\build_jarvis.bat
+
+# 배포용 ZIP 패키지(jarvis_package.zip)까지 생성
+scripts\build_jarvis.bat --zip
 ```
 
-빌드가 완료되면 `dist\jarvis\jarvis.exe`가 생성되며, 최종 배포를 위한 `jarvis_package.zip` 파일이 루트 폴더에 만들어집니다.
+빌드가 완료되면 `dist\jarvis\jarvis.exe`가 생성되며, `--zip` 옵션을 줄 때만 루트 폴더에 `jarvis_package.zip`이 만들어집니다.
 
 ### 빌드 속도 및 용량 팁
 
+- [jarvis.spec](packaging/jarvis.spec)에서 미사용 `transformers` 모델 아키텍처·Qt QML/Quick DLL·개발/테스트 패키지를 제외해 분석 및 번들 용량을 최적화했습니다.
 - 앱 용량의 대부분(약 450MB)은 오프라인 텍스트 분석을 위한 모델 캐시(`data\model_cache`)입니다. 100% 로컬 구동을 위해 필요한 구성 요소입니다.
 - `build` 폴더를 유지하면 재빌드 시간을 단축할 수 있습니다.
 - 백신 프로그램이 `dist`나 `build` 폴더를 실시간 검사할 경우 빌드 속도가 느려질 수 있으니 예외 등록을 권장합니다.

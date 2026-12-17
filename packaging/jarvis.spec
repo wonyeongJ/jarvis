@@ -25,8 +25,6 @@ for plugin_subdir in ("audio", "mediaservice"):
 hiddenimports = [
     "sentence_transformers",
     "sentence_transformers.models",
-    "sentence_transformers.losses",
-    "sentence_transformers.cross_encoder",
     "sentence_transformers.backend",
     "chromadb",
     "chromadb.api",
@@ -53,15 +51,17 @@ hiddenimports = [
     "torch",
     "torch.nn",
     "torch.nn.functional",
-    "torch.distributed.tensor",
     "transformers",
-    "transformers.models",
+    "transformers.models.auto",
+    "transformers.models.bert",
+    "transformers.models.encoder_decoder",
+    "transformers.models.mt5",
+    "transformers.models.t5",
     "sympy",
     "mpmath",
     "docx",
     "pptx",
     "pdfplumber",
-    "chromadb.segment.impl.distributed",
     "chromadb.segment.impl.manager",
     "PyQt5.QtMultimedia",
     "PIL",
@@ -102,14 +102,96 @@ a = Analysis(
         "tkinter",
         "torchvision",
         "torchaudio",
+        "PyQt6",
+        "PySide6",
+        "shiboken6",
+        "PyQt5.QtQml",
+        "PyQt5.QtQuick",
+        "PyQt5.QtWebEngine",
+        "PyQt5.QtWebEngineWidgets",
+        "PyQt5.QtSql",
+        "PyQt5.QtTest",
+        "PyQt5.QtDesigner",
+        "PyQt5.QtHelp",
+        "PyQt5.QtOpenGL",
+        "PyQt5.Qt3DCore",
+        "PyQt5.Qt3DRender",
+        "PyQt5.QtBluetooth",
+        "PyQt5.QtNfc",
+        "PyQt5.QtPositioning",
+        "PyQt5.QtLocation",
+        "PyQt5.QtSensors",
+        "PyQt5.QtWebSockets",
+        "kubernetes",
+        "uvicorn",
+        "watchfiles",
+        "onnx",
         "onnx.reference",
         "onnx.reference.ops",
+        "optimum",
+        "optimum_onnx",
+        "IPython",
+        "jupyter",
+        "notebook",
+        "pytest",
+        "docutils",
+        "babel",
+        "torch.onnx",
+        "torch.tensorboard",
+        "scipy.tests",
+        "numpy.tests",
+        "pandas.tests",
+        "sklearn.tests",
+        "sympy.tests",
+        "sklearn.datasets",
+        "scipy.stats.tests",
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
     noarchive=False,
 )
+
+_KEEP_TRANSFORMERS_MODELS = {"auto", "bert", "encoder_decoder", "mt5", "t5", "xlm_roberta"}
+
+
+def _keep_transformers_entry(entry_name: str) -> bool:
+    norm = entry_name.replace("\\", "/")
+    if "transformers/models/" in norm:
+        sub = norm.split("transformers/models/", 1)[1]
+        if "/" in sub:
+            model_pkg = sub.split("/", 1)[0]
+            return model_pkg in _KEEP_TRANSFORMERS_MODELS
+    if norm.startswith("transformers.models."):
+        parts = norm.split(".")
+        if len(parts) >= 3:
+            return parts[2] in _KEEP_TRANSFORMERS_MODELS
+    return True
+
+
+_UNUSED_QT_BINARIES = {
+    "opengl32sw.dll",
+    "d3dcompiler_47.dll",
+    "libglesv2.dll",
+    "libegl.dll",
+    "qt5quick.dll",
+    "qt5qml.dll",
+    "qt5qmlmodels.dll",
+    "qt5qmlworkerscript.dll",
+    "qt5dbus.dll",
+    "qt5sql.dll",
+    "qt5designer.dll",
+    "qt5webenginecore.dll",
+    "qt5webenginewidgets.dll",
+}
+
+a.pure = [item for item in a.pure if _keep_transformers_entry(item[0])]
+a.datas = [item for item in a.datas if _keep_transformers_entry(item[0])]
+a.binaries = [
+    item
+    for item in a.binaries
+    if Path(item[0]).name.lower() not in _UNUSED_QT_BINARIES
+]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
