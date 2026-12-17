@@ -23,6 +23,8 @@ _ENV_LOADED = False
 DEFAULT_OLLAMA_MODEL_NAME = "gemma4:e4b"
 DEFAULT_OLLAMA_NUM_CTX = 4096
 DEFAULT_OLLAMA_NUM_PREDICT = 1024
+DEFAULT_GEMINI_MODEL_NAME = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-4-hydrogen")
 DEFAULT_EVERYTHING_PORT = 8888
 DEFAULT_RAG_COLLECTION_NAME = "jarvis_docs"
 DEFAULT_RAG_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
@@ -124,8 +126,18 @@ def get_gemini_api_key() -> str | None:
 
 
 def get_gemini_model_name() -> str:
-    """사용할 Gemini 모델명을 반환합니다."""
-    return get_env("GEMINI_MODEL_NAME", "gemini-2.5-flash")
+    """사용할 기본 Gemini 모델명을 반환합니다."""
+    return (get_env("GEMINI_MODEL_NAME", DEFAULT_GEMINI_MODEL_NAME) or DEFAULT_GEMINI_MODEL_NAME).strip()
+
+
+def get_gemini_model_choices() -> list[str]:
+    """상단 드롭다운에 표시할 중복 없는 Gemini 모델 목록을 반환합니다."""
+    choices: list[str] = []
+    for candidate in (get_gemini_model_name(), *DEFAULT_GEMINI_MODELS):
+        clean = (candidate or "").strip()
+        if clean and clean not in choices:
+            choices.append(clean)
+    return choices
 
 
 def get_default_llm_provider() -> str:

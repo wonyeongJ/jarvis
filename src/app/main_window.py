@@ -38,6 +38,7 @@ from core.request_routing import classify_user_request, looks_like_error_report
 from core.settings import (
     get_default_llm_provider,
     get_gemini_api_key,
+    get_gemini_model_choices,
     get_gemini_model_name,
     get_ollama_model_name,
 )
@@ -314,14 +315,18 @@ class JarvisMainWindow(QMainWindow):
                 {"provider": "ollama", "model": model_name},
             )
 
-        gemini_index = self.model_selector.count()
-        self.model_selector.addItem(
-            f"Gemini ({GEMINI_MODEL_NAME}) (API)",
-            {"provider": "gemini", "model": GEMINI_MODEL_NAME},
-        )
+        default_gemini_index = None
+        for g_model in get_gemini_model_choices():
+            idx = self.model_selector.count()
+            self.model_selector.addItem(
+                f"Gemini ({g_model}) (API)",
+                {"provider": "gemini", "model": g_model},
+            )
+            if default_gemini_index is None or g_model == GEMINI_MODEL_NAME:
+                default_gemini_index = idx
 
-        if DEFAULT_LLM_PROVIDER == "gemini":
-            self.model_selector.setCurrentIndex(gemini_index)
+        if DEFAULT_LLM_PROVIDER == "gemini" and default_gemini_index is not None:
+            self.model_selector.setCurrentIndex(default_gemini_index)
         else:
             self.model_selector.setCurrentIndex(0)
 

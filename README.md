@@ -10,7 +10,7 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 
 ### 주요 기능
 
-- 🤖 **하이브리드 에이전트 루프 (Gemini + Ollama Tool Calling)**: Gemini (`gemini-2.5-flash`)와 로컬 Ollama 모델(`qwen3.5:9b`, `gemma4:e4b` 등) 모두 통합 **22종 도구**(주가·날씨·자동 위치 감지·관심 종목·웹 검색·RAG·PC 파일·일정 등록/조회/수정/삭제·장기 기억·파일 저장·클립보드·URL/앱 실행)를 자율 호출합니다. 또한 Gemini 일시 장애(`500/502/503/504`) 시 취소 가능한 자동 재시도 후 Ollama 폴백, 도구 루프 텍스트 합성 폴백, 빈 대기 문구 차단까지 지원합니다.
+- 🤖 **하이브리드 에이전트 루프 (Gemini + Ollama Tool Calling)**: Gemini (`gemini-3.5-flash-lite` 기본 · `gemini-4-hydrogen` 선택 가능)와 로컬 Ollama 모델(`qwen3.5:9b`, `gemma4:e4b` 등) 모두 통합 **22종 도구**(주가·날씨·자동 위치 감지·관심 종목·웹 검색·RAG·PC 파일·일정 등록/조회/수정/삭제·장기 기억·파일 저장·클립보드·URL/앱 실행)를 자율 호출합니다. 또한 Gemini 일시 장애(`500/502/503/504`) 시 취소 가능한 자동 재시도 후 Ollama 폴백, 도구 루프 텍스트 합성 폴백, 빈 대기 문구 차단까지 지원합니다.
 - 🖼️ **멀티모달 이미지·스크린샷 분석**: 입력창에서 `Ctrl+V`로 스크린샷을 바로 붙여넣거나 `🖼️` 버튼으로 이미지를 첨부해 화면 오류·차트·문서를 분석할 수 있습니다.
 - 🧠 **유기적 장기 기억 & 일정 등록·수정·알림**: `"내가 8시 출근이야"` 같은 생활·업무 기준을 대화 중 자연스럽게 기억(`remember_fact` → `data/memory/memory.json`)하고, 후속 번호 참조(`"2번 연차는 8시야"`)로 기존 일정을 바로 수정(`update_schedule`)하며, 지정 시각에 Windows 트레이 푸시 알림을 띄웁니다.
 - 🎤 **음성 대화 (STT + TTS) & 아크 리액터 HUD**: `🎤` 마이크로 음성 입력(Gemini STT)을 받고 `🔊/🔇` 버튼으로 Windows TTS 음성 출력을 제어하며, 좌측 하단 홀로그램 코어(`JarvisCoreVisualizer`)가 상태에 맞춰 반응합니다.
@@ -30,7 +30,7 @@ Jarvis는 Windows 환경에서 업무 효율을 높여주는 개인용 AI 도우
 
 **AI & NLP**
 
-- **Gemini (`gemini-2.5-flash`)**: 메인 언어 모델 코어 (API 연동). 로컬 GPU 사양 한계를 극복하고 초고속 응답을 제공합니다.
+- **Gemini (`gemini-3.5-flash-lite` / `gemini-4-hydrogen`)**: 메인 언어 모델 코어 (API 연동). 평상시에는 토큰 효율이 높은 `gemini-3.5-flash-lite`를 기본으로 사용하고, 고난도 코딩·추론 시 드롭다운에서 `gemini-4-hydrogen`으로 전환할 수 있습니다.
 - **Ollama (`gemma4:e4b` / `qwen3.5:9b`)**: 오프라인/로컬용 언어 모델. `OLLAMA_NUM_CTX`, `OLLAMA_NUM_PREDICT`, `OLLAMA_THINK` 환경변수로 컨텍스트·생성 길이·Thinking 모드를 제어하며, 설치된 로컬 모델을 상단 드롭다운에서 바로 선택할 수 있습니다.
 - **ChromaDB**: 문서 검색을 위한 벡터 데이터베이스
 - **SentenceTransformers**: 텍스트 문맥 분석 및 실시간 임베딩
@@ -89,7 +89,7 @@ $env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONPATH="src"; python -m unittest disc
 
 ## 🤖 3.5. Gemini & 로컬 LLM 모델 연동
 
-로컬 AI 모델(`gemma4:e4b`, `qwen3.5:9b`) 외에도 Google의 **Gemini (`gemini-2.5-flash`)** 클라우드 모델을 사용할 수 있습니다.
+로컬 AI 모델(`gemma4:e4b`, `qwen3.5:9b`) 외에도 Google의 **Gemini (`gemini-3.5-flash-lite`, `gemini-4-hydrogen`)** 클라우드 모델을 사용할 수 있습니다.
 
 1. **API 키 발급**: [Google AI Studio](https://aistudio.google.com/)에서 API 키를 발급받습니다.
 2. **환경변수 등록**: 프로젝트 루트의 `.env` 파일에 발급받은 키와 로컬 모델 옵션을 기입합니다.
@@ -102,7 +102,7 @@ $env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONPATH="src"; python -m unittest disc
    OLLAMA_THINK=false
    JARVIS_HOTKEY=ctrl+shift+j  # 또는 alt+space
    ```
-3. **모델 스위칭**: Jarvis 앱 실행 후 우측 상단의 모델 선택 드롭다운에서 설치된 **로컬 Ollama 모델** 또는 **`Gemini (gemini-2.5-flash) (API)`**를 실시간으로 전환하며 대화할 수 있습니다. Gemini 5xx 일시 장애 시 최대 2회 자동 재시도한 뒤에도 실패하거나 한도를 초과하면 로컬 모델로 안전하게 전환됩니다.
+3. **모델 스위칭**: Jarvis 앱 실행 후 우측 상단의 모델 선택 드롭다운에서 설치된 **로컬 Ollama 모델** 또는 **`Gemini (gemini-3.5-flash-lite) (API)` / `Gemini (gemini-4-hydrogen) (API)`**를 실시간으로 전환하며 대화할 수 있습니다. Gemini 5xx 일시 장애 시 최대 2회 자동 재시도한 뒤에도 실패하거나 한도를 초과하면 로컬 모델로 안전하게 전환됩니다.
 
 ---
 

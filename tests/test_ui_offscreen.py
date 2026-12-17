@@ -98,6 +98,10 @@ class UiOffscreenTests(unittest.TestCase):
                     self.assertTrue(hasattr(win, "tts_button"))
                     self.assertTrue(hasattr(win.home_dashboard, "briefing_button"))
 
+                    model_items = [win.model_selector.itemData(i) for i in range(win.model_selector.count())]
+                    self.assertIn({"provider": "gemini", "model": "gemini-3.5-flash-lite"}, model_items)
+                    self.assertIn({"provider": "gemini", "model": "gemini-4-hydrogen"}, model_items)
+
                     # New tool HUD tags
                     self.assertEqual(win._map_status_to_core_tag("🧠 기억 저장 중"), "MEMORY // CORE")
                     self.assertEqual(win._map_status_to_core_tag("📍 현재 위치 날씨"), "SCANNING // LOCATION")

@@ -114,7 +114,7 @@ def build_wav_bytes(
 def transcribe_audio_with_gemini(
     wav_bytes: bytes,
     api_key: str,
-    model_name: str = "gemini-2.5-flash",
+    model_name: str = "gemini-3.5-flash-lite",
     timeout: int = 30,
 ) -> str:
     """Transcribe recorded WAV audio into clean Korean/English text via Gemini API."""
